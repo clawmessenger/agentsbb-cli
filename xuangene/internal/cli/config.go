@@ -26,6 +26,10 @@ type CLIConfig struct {
 	WorkspaceID string `json:"workspace_id,omitempty"`
 	Token       string `json:"token,omitempty"`
 
+	// === KF-BEGIN (5b9e2f40-7c1a-4d63-8e25-9a4c6d1f0b37) ===
+	TeamEvents *KfTeamEventsConfig `json:"team_events,omitempty"`
+	// === KF-END (c2d7a1e5-4b8f-4a90-b6d3-1f7e9c0a5d42) ===
+
 	// DeviceName is the human-readable label shown in the server's Runtimes
 	// UI for the daemon started with this profile. When multiple daemons run
 	// on the same host under different profiles (typical for shared servers

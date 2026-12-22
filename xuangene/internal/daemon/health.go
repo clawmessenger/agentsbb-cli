@@ -80,6 +80,9 @@ type HealthResponse struct {
 	// RcHub is additive (KF): always present while /health responds; see the
 	// frozen zero-value semantics in rchub.RcHubStatus.
 	RcHub rchub.RcHubStatus `json:"rc_hub"`
+	// === KF-BEGIN (1a6f3c84-9d2b-4e57-b0c4-8e5f2a7d9c31) ===
+	TeamEvents *KfTeamEventsStatus `json:"team_events,omitempty"`
+	// === KF-END (7c2e9b51-4f8a-4d36-9e10-3b6a8c5d2f74) ===
 }
 
 type healthWorkspace struct {
@@ -361,6 +364,7 @@ func (d *Daemon) healthHandler(startedAt time.Time) http.HandlerFunc {
 			ReloadPendingReason: d.reloadPending(),
 			Workspaces:          wsList,
 			RcHub:               rcHub,
+			TeamEvents:          d.kfTeamEventsStatus(),
 		}
 		if reporter, ok := d.repoCache.(interface{ Activity() repocache.Activity }); ok {
 			activity := reporter.Activity()
@@ -402,6 +406,9 @@ func (d *Daemon) serveHealth(ctx context.Context, ln net.Listener, startedAt tim
 	mux.HandleFunc("/health", d.healthHandler(startedAt))
 	mux.HandleFunc("/shutdown", d.shutdownHandler())
 	mux.HandleFunc("/repo/checkout", d.repoCheckoutHandler())
+	// === KF-BEGIN (d9b3f6a2-5c1e-4a74-8f60-2e9c4b7d1a53) ===
+	mux.HandleFunc("/kf/team/events", d.kfTeamEventsHandler())
+	// === KF-END (ec5a1d38-7b4f-4c92-a0e6-9d2f6b3c8e47) ===
 
 	srv := &http.Server{Handler: mux}
 
