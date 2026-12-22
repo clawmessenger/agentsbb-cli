@@ -83,6 +83,15 @@ type Config struct {
 	WriteTimeout     time.Duration
 }
 
+// counters are all monotonic since hub start.
+//   - eventsDispatched: events (message + connection, including hello
+//     snapshots/broadcasts) successfully queued to a client.
+//   - eventsDroppedUnsubscribed: message events dropped because no
+//     authenticated client subscribed to the objectName (or type is unknown).
+//   - eventsDroppedSlow: events (or responses) dropped for slow clients; a
+//     slow client is closed after best-effort slow_client.
+//   - helloTokenKept/tokenAdopted: only the "existing token differs from
+//     hello token" gating branches; first adoption increments neither.
 type counters struct {
 	eventsDispatched          atomic.Int64
 	eventsDroppedUnsubscribed atomic.Int64
@@ -998,6 +1007,15 @@ func (h *Hub) bridgeActor() {
 		case <-h.done:
 			return
 		case op := <-h.bridgeOps:
+			// Queued ops that already exceeded their caller deadline must not
+			// still run (e.g. a timed-out send must not be sent late).
+			if err := op.ctx.Err(); err != nil {
+				select {
+				case op.done <- err:
+				default:
+				}
+				continue
+			}
 			if op.isConnect && op.gen != h.connectGen.Load() {
 				select {
 				case op.done <- nil:
@@ -1075,9 +1093,10 @@ func (h *Hub) handleBridgeEvent(ev BridgeEvent) {
 	now := h.cfg.Now()
 	h.mu.Lock()
 	h.state = ev.State
-	if ev.Reason != "" {
-		h.stateReason = ev.Reason
-	}
+	// Empty reason clears the previous one so e.g. connected events match
+	// fixtures (no reason); bridge implementations must pass explicit reasons
+	// for connecting/disconnected/auth_failed/bridge_exit transitions.
+	h.stateReason = ev.Reason
 	if ev.HasCode {
 		h.stateCode = ev.Code
 		h.hasStateCode = true
