@@ -362,9 +362,15 @@ v6 §4.6 初始 12 个，其中 `token_mismatch` 在 S1 评审修订中移除（
 ### 14.2 `auth_failed` 分类、重连归属与退避（2026-12-22，小王定调，PR #10 评审）
 
 - **分类口径**：bridge connect 失败 / SDK 断开事件的 `auth_failed` 判定以结构化错误码为主（当前已知集合 20005、31003、30003，集中在单一常量处维护）；错误文本正则仅作 fallback，且不得单独把未知文本/未知错误码判为 `auth_failed`。未知非零错误默认按 `disconnected`（可退避重试）；日志/status 可记录脱敏错误码（code 非机密），不得记录 token、appKey、原始 content。码表未权威，S4 POC 用无效/过期 token 真机实测后收敛并附证据（写入 §12 第 2 项）。
-- **重连归属**：hub 模式下连接生命周期与重连退避由 hub 独占（含 jitter；0.5s 起指数退避到 30s+jitter，连续 5 次失败后 60s 一次并打日志，上限 2 分钟，每次成功清零）；`connection` 事件 `reason` 按 §6.3/§5.2 语义（hub 主动断开=`disconnect`、updateToken 刷新=`token_refresh`、普通断线重连=`reconnect`、进程退出=`bridge_exit`、鉴权失败=`auth_failed`）。hub 启动 bridge 子进程时必须传显式开关关闭 sidecar 自身自动重连（具体开关由 S2b/S3b 定并补入本节，如 `AGENTSBB_BRIDGE_MANAGED=1` 或 `--no-auto-reconnect`）；关闭后 sidecar 只执行 connect/send 并把断开作为事件上报，不自行 `scheduleReconnect`；standalone sidecar 模式保持原行为不变。
-- **串行约束**：hub 的所有 connect/重连（初次、`updateToken`、崩溃恢复）必须经 bridgeActor 串行，不得绕过 actor 直接 connect（同一 bridge 禁止双连接，`connect` 最大并发 = 1）；同一时刻仅允许一个重连循环。
-- **验证**：S2b 自动化测试断言 disconnected 事件 + 并发 `updateToken`/hello 时 connect 不并发（最大并发 = 1）、仅一个重连 loop、退避边界（jitter、第 5 次后 60s、2 分钟上限、成功清零）；sidecar 关闭自动重连在 S3b 用 fake/真 bridge 回归验证。
+- **重连归属**：hub 模式下连接生命周期与重连退避由 hub 独占。**退避终表（2026-12-22 定稿）**：attempt 1..7 基础间隔 `0.5s、1s、2s、4s、8s、16s、30s`；attempt ≥8 为 `60s`；attempt ≥9 为 `120s` 封顶。除 120s 档外每档按 ±20% 乘法抖动（uniform `[0.8,1.2]×base`），结果不超过 120s 上限。进入 ≥60s 档时打一次 warn（含 attempt/间隔，脱敏），之后每次 ≥60s 重试可 warn；连接成功清零 attempt 回到 0.5s。`connection` 事件 `reason` 实际取值：`reconnect`（普通断线重连/connecting）、`token_refresh`（`updateToken` 刷新，由 hub 广播）、`auth_failed`（鉴权失败）、`bridge_exit`（bridge 进程退出）；`connected` 不带 reason。§5.2/§6.3 词汇表中的 `disconnect` 在 S2b supervisor 中**保留未使用**（`updateToken` 的主动断开不单独广播 `disconnected`，由 hub 广播 `connecting`/`token_refresh`，见 §6.1）。hub 启动 bridge 子进程时必须传入环境变量 **`AGENTSBB_BRIDGE_MANAGED=1`** 关闭 sidecar 自身自动重连；sidecar 在该开关下只执行 connect/send 并把断开作为事件上报，不自行 `scheduleReconnect`；standalone sidecar 模式（未设置该变量）保持原行为不变。
+- **串行约束**：hub 的所有 connect/重连（初次、`updateToken`、崩溃恢复）必须经 bridgeActor 串行，不得绕过 actor 直接 connect（同一 bridge 禁止双连接，`connect` 最大并发 = 1）；同一时刻仅允许一个重连循环。supervisor 所有 sidecar RPC（connect/send/disconnect）经同一把 `opMu` 串行；`Close` 不得在锁外并发调用 sidecar RPC（取 `opMu` 有界等待，或取消后直接停 loop + 杀进程树）。
+- **验证**：S2b 自动化测试断言 disconnected 事件 + 并发 `updateToken`/hello 及 supervisor 层并发 `Connect` 时 connect 不并发（底层 `bridge.Connect` 最大并发 = 1）、仅一个重连 loop、并发 Close/connect/send 无并发 RPC、退避边界（attempt 1..9 = 0.5/1/2/4/8/16/30/60/120、jitter 0.8/1.2 上下界、120s 不超、≥60s 档日志、成功清零）；sidecar 关闭自动重连在 S3b 用 fake/真 bridge 回归验证。
+
+### 14.3 进程树回收说明（2026-12-22，PR #10 评审）
+
+- Unix：bridge 以 `Setpgid`（Linux 另带 `Pdeathsig=SIGKILL`）启动，`Close` 时 `kill(-pgid, SIGKILL)` 回收整个进程组（含孙进程）。
+- Windows：使用 Job Object（`KILL_ON_JOB_CLOSE`），`OpenProcess`/`AssignProcessToJobObject` 失败 fail-closed。**已知残余风险**：Job 在 `Start` 后 Assign，存在极短窗口内 bridge 派生孙进程逃逸 Job；bridge 为 Node SEA，正常不派生孙进程。自动化测试改为 ready 后 spawn 子进程验证 Job 回收；`CREATE_SUSPENDED` + assign + `ResumeThread` 记后续可选改进，不阻塞 S2b。
+- 真机证据：Windows Job 回收日志与 idle 60s 实机观测在 PR #10 证据矩阵补齐；跨 OS 用户拒绝真机证据与 S4 真实融云无效/过期 token 码表实测列为 POC/发布前必验项。
 
 ---
 
