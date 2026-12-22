@@ -1,0 +1,114 @@
+{
+  "protocol": "rc-hub-protocol",
+  "protocolVersion": 1,
+  "hubVersionFixture": "2.0.0",
+  "binaryNames": {
+    "hub": "agentsbb-rc-hub",
+    "bridge": "agentsbb-rongcloud-bridge"
+  },
+  "env": {
+    "hubDir": "RC_HUB_DIR",
+    "agentsbbSwitch": "AGENTSBB_RC_HUB",
+    "xuangeneSwitch": "XUANGENE_RC_HUB",
+    "agentsbbHubPath": "AGENTSBB_RC_HUB_PATH",
+    "xuangeneHubPath": "XUANGENE_RC_HUB_PATH",
+    "agentsbbBridgePath": "AGENTSBB_BRIDGE_PATH",
+    "xuangeneBridgePath": "XUANGENE_BRIDGE_PATH"
+  },
+  "allowedSubscriptions": [
+    "RC:TxtMsg",
+    "command",
+    "card_message",
+    "card_update",
+    "card_action",
+    "chat_stream",
+    "chat_stream_chunk",
+    "chat_stop",
+    "chat_stop_result",
+    "file_message",
+    "xuangene_team"
+  ],
+  "agentsbbSubscriptions": [
+    "RC:TxtMsg",
+    "command",
+    "card_message",
+    "card_update",
+    "card_action",
+    "chat_stream",
+    "chat_stream_chunk",
+    "chat_stop",
+    "chat_stop_result",
+    "file_message"
+  ],
+  "xuangeneSubscriptions": [
+    "xuangene_team"
+  ],
+  "rpcMethods": [
+    "ping",
+    "sendPrivate",
+    "sendMessageTo",
+    "updateToken"
+  ],
+  "controlMethod": "control",
+  "controlOps": [
+    "status",
+    "shutdown"
+  ],
+  "errorCodes": [
+    "unauthorized",
+    "protocol_mismatch",
+    "account_mismatch",
+    "unsupported_method",
+    "invalid_params",
+    "frame_too_large",
+    "bridge_unavailable",
+    "bridge_timeout",
+    "rate_limited",
+    "slow_client",
+    "internal",
+    "auth_required",
+    "duplicate_hello",
+    "hub_busy"
+  ],
+  "connectionStates": [
+    "connected",
+    "connecting",
+    "disconnected",
+    "auth_failed"
+  ],
+  "degradeReasons": [
+    "disabled",
+    "no_credentials",
+    "unbound_unihub",
+    "hub_unavailable",
+    "protocol_mismatch",
+    "token_rejected",
+    "unified_account_false",
+    "invalid_config"
+  ],
+  "limits": {
+    "frameMaxBytes": 1048576,
+    "contentMaxBytes": 262144,
+    "subscribeMaxItems": 64,
+    "subscribeItemMaxChars": 64,
+    "handshakeTimeoutMs": 5000,
+    "attachTimeoutMs": 2000,
+    "ensureTimeoutMs": 10000,
+    "rpcTimeoutMs": 10000,
+    "controlStopTimeoutMs": 5000,
+    "idleTimeoutSec": 60,
+    "clientsMax": 64,
+    "eventQueueMax": 512,
+    "sendQueueMax": 32,
+    "idMax": 9007199254740991,
+    "toUserIdMaxChars": 128,
+    "targetIdMaxChars": 128,
+    "clientFieldMaxChars": 64
+  },
+  "exitCodes": {
+    "ok": 0,
+    "error": 1,
+    "usage": 2,
+    "lockHeld": 3
+  }
+}

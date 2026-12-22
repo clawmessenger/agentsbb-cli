@@ -1,0 +1,1450 @@
+{
+  "protocol": "rc-hub-fixtures",
+  "protocolVersion": 1,
+  "hubTokenFixture": "hub-secret-fixture",
+  "vectors": [
+    {
+      "name": "basic",
+      "appKey": "test-appkey",
+      "userId": "u_1001",
+      "accountKey": "9faddc07c7df4573"
+    },
+    {
+      "name": "no-trim-no-casefold",
+      "appKey": "app key ",
+      "userId": " UserID ",
+      "accountKey": "07201ac6fe21ffa3"
+    },
+    {
+      "name": "case-sensitive",
+      "appKey": "TestAppKey",
+      "userId": "u_1001",
+      "accountKey": "ee5b52bc7b74207f"
+    }
+  ],
+  "hello": [
+    {
+      "name": "ok",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connecting",
+        "authenticatedBefore": false
+      },
+      "frame": {
+        "id": 1,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "agentsbb",
+            "version": "2.0.0",
+            "pid": 12345
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-A",
+          "auth": "hub-secret-fixture",
+          "subscribe": [
+            "RC:TxtMsg",
+            "card_message",
+            "xuangene_team"
+          ]
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "ok-empty-subscribe-omitted",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": false,
+        "currentToken": "",
+        "state": "connecting",
+        "authenticatedBefore": false
+      },
+      "frame": {
+        "id": 2,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "xuangene",
+            "version": "2.0.0",
+            "pid": 23456
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-A",
+          "auth": "hub-secret-fixture"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "protocol-mismatch",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": false,
+        "currentToken": "",
+        "state": "connecting",
+        "authenticatedBefore": false
+      },
+      "frame": {
+        "id": 3,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 2,
+          "client": {
+            "name": "agentsbb",
+            "version": "2.0.0",
+            "pid": 12345
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-A",
+          "auth": "hub-secret-fixture",
+          "subscribe": [
+            "RC:TxtMsg"
+          ]
+        }
+      },
+      "expect": {
+        "error": "protocol_mismatch",
+        "close": true,
+        "data": {
+          "protocolVersion": 2,
+          "hubVersion": "2.0.0",
+          "supportedProtocolVersion": 1
+        }
+      }
+    },
+    {
+      "name": "bad-auth",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": false,
+        "currentToken": "",
+        "state": "connecting",
+        "authenticatedBefore": false
+      },
+      "frame": {
+        "id": 4,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "agentsbb",
+            "version": "2.0.0",
+            "pid": 12345
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-A",
+          "auth": "wrong-secret"
+        }
+      },
+      "expect": {
+        "error": "unauthorized",
+        "close": true
+      }
+    },
+    {
+      "name": "account-mismatch",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": false,
+        "currentToken": "",
+        "state": "connecting",
+        "authenticatedBefore": false
+      },
+      "frame": {
+        "id": 5,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "agentsbb",
+            "version": "2.0.0",
+            "pid": 12345
+          },
+          "appKey": "test-appkey",
+          "userId": "u_9999",
+          "token": "rc-token-A",
+          "auth": "hub-secret-fixture"
+        }
+      },
+      "expect": {
+        "error": "account_mismatch",
+        "close": true
+      }
+    },
+    {
+      "name": "token-diff-connected-kept",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connected",
+        "authenticatedBefore": false
+      },
+      "frame": {
+        "id": 6,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "agentsbb",
+            "version": "2.0.0",
+            "pid": 12345
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-B",
+          "auth": "hub-secret-fixture"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "result": {
+          "connectionState": "connected"
+        }
+      }
+    },
+    {
+      "name": "token-diff-auth-failed-adopt",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "auth_failed",
+        "authenticatedBefore": false
+      },
+      "frame": {
+        "id": 60,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "xuangene",
+            "version": "2.0.0",
+            "pid": 23456
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-B",
+          "auth": "hub-secret-fixture",
+          "subscribe": [
+            "xuangene_team"
+          ]
+        }
+      },
+      "expect": {
+        "ok": true,
+        "result": {
+          "connectionState": "connecting"
+        }
+      }
+    },
+    {
+      "name": "token-diff-disconnected-adopt",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "disconnected",
+        "authenticatedBefore": false
+      },
+      "frame": {
+        "id": 61,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "agentsbb",
+            "version": "2.0.0",
+            "pid": 12345
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-B",
+          "auth": "hub-secret-fixture"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "result": {
+          "connectionState": "connecting"
+        }
+      }
+    },
+    {
+      "name": "token-diff-connecting-kept",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connecting",
+        "authenticatedBefore": false
+      },
+      "frame": {
+        "id": 62,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "agentsbb",
+            "version": "2.0.0",
+            "pid": 12345
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-B",
+          "auth": "hub-secret-fixture"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "result": {
+          "connectionState": "connecting"
+        }
+      }
+    },
+    {
+      "name": "unknown-subscription",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": false,
+        "currentToken": "",
+        "state": "connecting",
+        "authenticatedBefore": false
+      },
+      "frame": {
+        "id": 7,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "agentsbb",
+            "version": "2.0.0",
+            "pid": 12345
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-A",
+          "auth": "hub-secret-fixture",
+          "subscribe": [
+            "RC:TxtMsg",
+            "bogus_type"
+          ]
+        }
+      },
+      "expect": {
+        "error": "invalid_params",
+        "close": true
+      }
+    },
+    {
+      "name": "missing-token-field",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": false,
+        "currentToken": "",
+        "state": "connecting",
+        "authenticatedBefore": false
+      },
+      "frame": {
+        "id": 8,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "agentsbb",
+            "version": "2.0.0",
+            "pid": 12345
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "auth": "hub-secret-fixture"
+        }
+      },
+      "expect": {
+        "error": "invalid_params",
+        "close": true
+      }
+    },
+    {
+      "name": "duplicate-hello",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connected",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 9,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "agentsbb",
+            "version": "2.0.0",
+            "pid": 12345
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-A",
+          "auth": "hub-secret-fixture"
+        }
+      },
+      "expect": {
+        "error": "duplicate_hello",
+        "close": true
+      }
+    },
+    {
+      "name": "rate-limited",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": false,
+        "currentToken": "",
+        "state": "connecting",
+        "authenticatedBefore": false,
+        "rateLimited": true
+      },
+      "frame": {
+        "id": 10,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "agentsbb",
+            "version": "2.0.0",
+            "pid": 12345
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-A",
+          "auth": "hub-secret-fixture"
+        }
+      },
+      "expect": {
+        "error": "rate_limited",
+        "close": true
+      }
+    },
+    {
+      "name": "hub-busy",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubVersion": "2.0.0",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": false,
+        "currentToken": "",
+        "state": "connecting",
+        "authenticatedBefore": false,
+        "draining": true
+      },
+      "frame": {
+        "id": 11,
+        "method": "hello",
+        "params": {
+          "protocolVersion": 1,
+          "client": {
+            "name": "agentsbb",
+            "version": "2.0.0",
+            "pid": 12345
+          },
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-A",
+          "auth": "hub-secret-fixture"
+        }
+      },
+      "expect": {
+        "error": "hub_busy",
+        "close": true
+      }
+    }
+  ],
+  "rpc": [
+    {
+      "name": "ping-ok",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connected",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 7,
+        "method": "ping",
+        "params": {}
+      },
+      "expect": {
+        "ok": true,
+        "result": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "sendPrivate-ok",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connected",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 8,
+        "method": "sendPrivate",
+        "params": {
+          "toUserId": "u_2002",
+          "objectName": "RC:TxtMsg",
+          "content": "{\"content\":\"hi\"}"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "result": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "sendMessageTo-ok",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connected",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 9,
+        "method": "sendMessageTo",
+        "params": {
+          "conversationType": 1,
+          "targetId": "u_2002",
+          "objectName": "card_message",
+          "content": "{\"card\":{\"title\":\"t\"}}"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "result": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "updateToken-new-token",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "auth_failed",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 10,
+        "method": "updateToken",
+        "params": {
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-B"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "result": {
+          "ok": true,
+          "changed": true,
+          "connectionState": "connecting"
+        }
+      }
+    },
+    {
+      "name": "updateToken-same-token-retry-once",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "auth_failed",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 11,
+        "method": "updateToken",
+        "params": {
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-A"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "result": {
+          "ok": true,
+          "changed": false,
+          "connectionState": "connecting"
+        }
+      }
+    },
+    {
+      "name": "updateToken-concurrent-refresh-last-wins",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-B",
+        "state": "connecting",
+        "tokenRefreshInProgress": true,
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 12,
+        "method": "updateToken",
+        "params": {
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-C"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "result": {
+          "ok": true,
+          "changed": true,
+          "connectionState": "connecting"
+        }
+      }
+    },
+    {
+      "name": "rpc-before-hello",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": false,
+        "currentToken": "",
+        "state": "connecting",
+        "authenticatedBefore": false
+      },
+      "frame": {
+        "id": 1,
+        "method": "ping",
+        "params": {}
+      },
+      "expect": {
+        "error": "auth_required",
+        "close": true
+      }
+    },
+    {
+      "name": "updateToken-when-connected",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connected",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 13,
+        "method": "updateToken",
+        "params": {
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": "rc-token-B"
+        }
+      },
+      "expect": {
+        "error": "invalid_params",
+        "close": false
+      }
+    },
+    {
+      "name": "updateToken-empty-token",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "auth_failed",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 14,
+        "method": "updateToken",
+        "params": {
+          "appKey": "test-appkey",
+          "userId": "u_1001",
+          "token": ""
+        }
+      },
+      "expect": {
+        "error": "invalid_params",
+        "close": false
+      }
+    },
+    {
+      "name": "updateToken-account-mismatch",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "auth_failed",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 15,
+        "method": "updateToken",
+        "params": {
+          "appKey": "test-appkey",
+          "userId": "u_9999",
+          "token": "rc-token-B"
+        }
+      },
+      "expect": {
+        "error": "account_mismatch",
+        "close": false
+      }
+    },
+    {
+      "name": "sendMessageTo-bad-conversation-type",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connected",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 16,
+        "method": "sendMessageTo",
+        "params": {
+          "conversationType": 2,
+          "targetId": "u_2002",
+          "objectName": "RC:TxtMsg",
+          "content": "{\"content\":\"hi\"}"
+        }
+      },
+      "expect": {
+        "error": "invalid_params",
+        "close": false
+      }
+    },
+    {
+      "name": "sendPrivate-content-not-object",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connected",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 17,
+        "method": "sendPrivate",
+        "params": {
+          "toUserId": "u_2002",
+          "objectName": "RC:TxtMsg",
+          "content": "\"x\""
+        }
+      },
+      "expect": {
+        "error": "invalid_params",
+        "close": false
+      }
+    },
+    {
+      "name": "sendPrivate-content-too-large",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connected",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 18,
+        "method": "sendPrivate",
+        "params": {
+          "toUserId": "u_2002",
+          "objectName": "RC:TxtMsg",
+          "content": "{}"
+        }
+      },
+      "synthetic": {
+        "kind": "content_over_max",
+        "target": "params.content"
+      },
+      "expect": {
+        "error": "invalid_params",
+        "close": false
+      }
+    },
+    {
+      "name": "sendPrivate-bridge-unavailable",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "disconnected",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 19,
+        "method": "sendPrivate",
+        "params": {
+          "toUserId": "u_2002",
+          "objectName": "RC:TxtMsg",
+          "content": "{\"content\":\"hi\"}"
+        }
+      },
+      "expect": {
+        "error": "bridge_unavailable",
+        "close": false
+      }
+    },
+    {
+      "name": "unknown-method-no-passthrough",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connected",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 20,
+        "method": "sendMessage",
+        "params": {
+          "toUserId": "u_2002",
+          "objectName": "RC:TxtMsg",
+          "content": "{\"content\":\"hi\"}"
+        }
+      },
+      "expect": {
+        "error": "unsupported_method",
+        "close": false
+      }
+    },
+    {
+      "name": "invalid-id-zero",
+      "hub": {
+        "accountKey": "9faddc07c7df4573",
+        "hubToken": "hub-secret-fixture",
+        "hasCurrentToken": true,
+        "currentToken": "rc-token-A",
+        "state": "connected",
+        "authenticatedBefore": true
+      },
+      "frame": {
+        "id": 0,
+        "method": "ping",
+        "params": {}
+      },
+      "expect": {
+        "error": "invalid_params",
+        "close": false
+      }
+    }
+  ],
+  "control": [
+    {
+      "name": "status-ok",
+      "hub": {
+        "hubToken": "hub-secret-fixture",
+        "authenticatedBefore": false,
+        "state": "connected"
+      },
+      "frame": {
+        "id": 30,
+        "method": "control",
+        "params": {
+          "auth": "hub-secret-fixture",
+          "op": "status"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "shutdown-ok",
+      "hub": {
+        "hubToken": "hub-secret-fixture",
+        "authenticatedBefore": false,
+        "state": "connected"
+      },
+      "frame": {
+        "id": 31,
+        "method": "control",
+        "params": {
+          "auth": "hub-secret-fixture",
+          "op": "shutdown"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "bad-auth",
+      "hub": {
+        "hubToken": "hub-secret-fixture",
+        "authenticatedBefore": false,
+        "state": "connected"
+      },
+      "frame": {
+        "id": 32,
+        "method": "control",
+        "params": {
+          "auth": "wrong-secret",
+          "op": "status"
+        }
+      },
+      "expect": {
+        "error": "unauthorized",
+        "close": true
+      }
+    },
+    {
+      "name": "unknown-op",
+      "hub": {
+        "hubToken": "hub-secret-fixture",
+        "authenticatedBefore": false,
+        "state": "connected"
+      },
+      "frame": {
+        "id": 33,
+        "method": "control",
+        "params": {
+          "auth": "hub-secret-fixture",
+          "op": "restart"
+        }
+      },
+      "expect": {
+        "error": "unsupported_method",
+        "close": false
+      }
+    },
+    {
+      "name": "missing-auth",
+      "hub": {
+        "hubToken": "hub-secret-fixture",
+        "authenticatedBefore": false,
+        "state": "connected"
+      },
+      "frame": {
+        "id": 34,
+        "method": "control",
+        "params": {
+          "op": "status"
+        }
+      },
+      "expect": {
+        "error": "invalid_params",
+        "close": true
+      }
+    },
+    {
+      "name": "rate-limited",
+      "hub": {
+        "hubToken": "hub-secret-fixture",
+        "authenticatedBefore": false,
+        "rateLimited": true,
+        "state": "connected"
+      },
+      "frame": {
+        "id": 35,
+        "method": "control",
+        "params": {
+          "auth": "hub-secret-fixture",
+          "op": "status"
+        }
+      },
+      "expect": {
+        "error": "rate_limited",
+        "close": true
+      }
+    },
+    {
+      "name": "after-auth",
+      "hub": {
+        "hubToken": "hub-secret-fixture",
+        "authenticatedBefore": true,
+        "state": "connected"
+      },
+      "frame": {
+        "id": 36,
+        "method": "control",
+        "params": {
+          "auth": "hub-secret-fixture",
+          "op": "status"
+        }
+      },
+      "expect": {
+        "error": "unsupported_method",
+        "close": false
+      }
+    }
+  ],
+  "raw_frames": [
+    {
+      "name": "invalid-json",
+      "raw": "{not-json",
+      "expect": {
+        "error": "invalid_params",
+        "close": true
+      }
+    },
+    {
+      "name": "non-object",
+      "raw": "[1,2,3]",
+      "expect": {
+        "error": "invalid_params",
+        "close": true
+      }
+    },
+    {
+      "name": "oversized-frame",
+      "synthetic": {
+        "kind": "bytes_over_max"
+      },
+      "expect": {
+        "error": "frame_too_large",
+        "close": true
+      }
+    }
+  ],
+  "responses": {
+    "hello_ok": {
+      "id": 1,
+      "result": {
+        "protocolVersion": 1,
+        "hubVersion": "2.0.0",
+        "userId": "u_1001",
+        "connectionState": "connecting"
+      }
+    },
+    "ping_ok": {
+      "id": 7,
+      "result": {
+        "ok": true
+      }
+    },
+    "sendPrivate_ok": {
+      "id": 8,
+      "result": {
+        "ok": true
+      }
+    },
+    "sendMessageTo_ok": {
+      "id": 9,
+      "result": {
+        "ok": true
+      }
+    },
+    "updateToken_changed": {
+      "id": 10,
+      "result": {
+        "ok": true,
+        "changed": true,
+        "connectionState": "connecting"
+      }
+    },
+    "updateToken_same": {
+      "id": 11,
+      "result": {
+        "ok": true,
+        "changed": false,
+        "connectionState": "connecting"
+      }
+    },
+    "control_status_ok": {
+      "id": 30,
+      "result": {
+        "running": true,
+        "pid": 4242,
+        "endpoint": "\\\\.\\pipe\\agentsbb-rc-hub-9faddc07c7df4573",
+        "executable": "C:\\Program Files\\agentsbb\\agentsbb-rc-hub.exe",
+        "hubVersion": "2.0.0",
+        "protocolVersion": 1,
+        "userId": "u_1001",
+        "connectionState": "connected",
+        "clients": [],
+        "counters": {
+          "startedAt": "2026-12-22T12:00:00Z",
+          "eventsDispatched": 12,
+          "eventsDroppedUnsubscribed": 3,
+          "eventsDroppedSlow": 0,
+          "rpcTotal": 7,
+          "rpcErrors": 1,
+          "bridgeRestarts": 0,
+          "authFailures": 0,
+          "helloTokenKept": 1,
+          "tokenAdopted": 0
+        }
+      }
+    },
+    "control_shutdown_ok": {
+      "id": 31,
+      "result": {
+        "ok": true
+      }
+    }
+  },
+  "events": [
+    {
+      "name": "message-rc-txt",
+      "frame": {
+        "event": "message",
+        "params": {
+          "objectName": "RC:TxtMsg",
+          "fromUserId": "u_2002",
+          "toUserId": "u_1001",
+          "targetId": "u_2002",
+          "conversationType": 1,
+          "messageUId": "MU-1",
+          "content": "{\"content\":\"hi\"}",
+          "receivedAt": "2026-12-22T12:00:01.123Z"
+        }
+      }
+    },
+    {
+      "name": "message-xuangene-team",
+      "frame": {
+        "event": "message",
+        "params": {
+          "objectName": "xuangene_team",
+          "fromUserId": "u_2002",
+          "toUserId": "u_1001",
+          "targetId": "u_1001",
+          "conversationType": 1,
+          "messageUId": "MU-2",
+          "content": "{\"kind\":\"team\",\"v\":1,\"targetDaemonId\":\"d1\",\"messageId\":\"m1\"}",
+          "receivedAt": "2026-12-22T12:00:02Z"
+        }
+      }
+    },
+    {
+      "name": "message-card-message",
+      "frame": {
+        "event": "message",
+        "params": {
+          "objectName": "card_message",
+          "fromUserId": "u_2002",
+          "targetId": "u_1001",
+          "conversationType": 1,
+          "messageUId": "MU-3",
+          "content": "{\"card\":{\"title\":\"t\"}}",
+          "receivedAt": "2026-12-22T12:00:03Z"
+        }
+      }
+    },
+    {
+      "name": "connection-connected",
+      "frame": {
+        "event": "connection",
+        "params": {
+          "state": "connected",
+          "selfUserId": "u_1001",
+          "at": "2026-12-22T12:00:00.500Z"
+        }
+      }
+    },
+    {
+      "name": "connection-connecting",
+      "frame": {
+        "event": "connection",
+        "params": {
+          "state": "connecting",
+          "reason": "startup",
+          "at": "2026-12-22T12:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "connection-disconnected",
+      "frame": {
+        "event": "connection",
+        "params": {
+          "state": "disconnected",
+          "reason": "bridge_exit",
+          "at": "2026-12-22T12:00:05Z"
+        }
+      }
+    },
+    {
+      "name": "connection-auth-failed",
+      "frame": {
+        "event": "connection",
+        "params": {
+          "state": "auth_failed",
+          "reason": "auth_failed",
+          "code": 20005,
+          "at": "2026-12-22T12:00:06Z"
+        }
+      }
+    }
+  ],
+  "errors": [
+    {
+      "name": "unauthorized",
+      "frame": {
+        "id": 1,
+        "error": {
+          "code": "unauthorized",
+          "message": "unauthorized"
+        }
+      }
+    },
+    {
+      "name": "protocol_mismatch",
+      "frame": {
+        "id": 1,
+        "error": {
+          "code": "protocol_mismatch",
+          "message": "protocol version mismatch",
+          "data": {
+            "protocolVersion": 2,
+            "hubVersion": "2.0.0",
+            "supportedProtocolVersion": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "account_mismatch",
+      "frame": {
+        "id": 1,
+        "error": {
+          "code": "account_mismatch",
+          "message": "account mismatch"
+        }
+      }
+    },
+    {
+      "name": "unsupported_method",
+      "frame": {
+        "id": 5,
+        "error": {
+          "code": "unsupported_method",
+          "message": "unsupported method"
+        }
+      }
+    },
+    {
+      "name": "invalid_params",
+      "frame": {
+        "id": 6,
+        "error": {
+          "code": "invalid_params",
+          "message": "invalid params"
+        }
+      }
+    },
+    {
+      "name": "frame_too_large",
+      "frame": {
+        "error": {
+          "code": "frame_too_large",
+          "message": "frame too large"
+        }
+      }
+    },
+    {
+      "name": "bridge_unavailable",
+      "frame": {
+        "id": 12,
+        "error": {
+          "code": "bridge_unavailable",
+          "message": "bridge unavailable"
+        }
+      }
+    },
+    {
+      "name": "bridge_timeout",
+      "frame": {
+        "id": 13,
+        "error": {
+          "code": "bridge_timeout",
+          "message": "bridge timeout"
+        }
+      }
+    },
+    {
+      "name": "rate_limited",
+      "frame": {
+        "id": 14,
+        "error": {
+          "code": "rate_limited",
+          "message": "rate limited"
+        }
+      }
+    },
+    {
+      "name": "slow_client",
+      "frame": {
+        "error": {
+          "code": "slow_client",
+          "message": "slow client"
+        }
+      }
+    },
+    {
+      "name": "internal",
+      "frame": {
+        "id": 15,
+        "error": {
+          "code": "internal",
+          "message": "internal error"
+        }
+      }
+    },
+    {
+      "name": "auth_required",
+      "frame": {
+        "id": 1,
+        "error": {
+          "code": "auth_required",
+          "message": "hello required first"
+        }
+      }
+    },
+    {
+      "name": "duplicate_hello",
+      "frame": {
+        "id": 21,
+        "error": {
+          "code": "duplicate_hello",
+          "message": "already authenticated"
+        }
+      }
+    },
+    {
+      "name": "hub_busy",
+      "frame": {
+        "id": 1,
+        "error": {
+          "code": "hub_busy",
+          "message": "hub busy"
+        }
+      }
+    }
+  ],
+  "status": {
+    "running": true,
+    "pid": 4242,
+    "endpoint": "\\\\.\\pipe\\agentsbb-rc-hub-9faddc07c7df4573",
+    "executable": "C:\\Program Files\\agentsbb\\agentsbb-rc-hub.exe",
+    "hubVersion": "2.0.0",
+    "protocolVersion": 1,
+    "userId": "u_1001",
+    "connectionState": "connected",
+    "clients": [
+      {
+        "name": "agentsbb",
+        "version": "2.0.0",
+        "pid": 12345,
+        "subscriptions": [
+          "RC:TxtMsg",
+          "card_message"
+        ]
+      },
+      {
+        "name": "xuangene",
+        "version": "2.0.0",
+        "pid": 23456,
+        "subscriptions": [
+          "xuangene_team"
+        ]
+      }
+    ],
+    "counters": {
+      "startedAt": "2026-12-22T12:00:00Z",
+      "eventsDispatched": 12,
+      "eventsDroppedUnsubscribed": 3,
+      "eventsDroppedSlow": 0,
+      "rpcTotal": 7,
+      "rpcErrors": 1,
+      "bridgeRestarts": 0,
+      "authFailures": 0,
+      "helloTokenKept": 0,
+      "tokenAdopted": 0
+    }
+  },
+  "hub_json": {
+    "protocolVersion": 1,
+    "hubVersion": "2.0.0",
+    "pid": 4242,
+    "endpoint": "\\\\.\\pipe\\agentsbb-rc-hub-9faddc07c7df4573",
+    "startedAt": "2026-12-22T12:00:00Z",
+    "accountKey": "9faddc07c7df4573"
+  },
+  "hub_meta": {
+    "exitCodes": {
+      "ok": 0,
+      "error": 1,
+      "usage": 2,
+      "lockHeld": 3
+    },
+    "pipePrefix": "\\\\.\\pipe\\agentsbb-rc-hub-",
+    "unixSocketName": "hub.sock",
+    "files": [
+      "hub.lock",
+      "hub.json",
+      "hub.token",
+      "hub.log"
+    ]
+  }
+}
