@@ -158,10 +158,9 @@ func runServe(args []string) int {
 		}
 	}()
 
-	var wg sync.WaitGroup
-	wg.Add(1)
+	acceptDone := make(chan struct{})
 	go func() {
-		defer wg.Done()
+		defer close(acceptDone)
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
@@ -182,9 +181,23 @@ func runServe(args []string) int {
 	sup.Close()
 	_ = rchub.RemoveEndpoint(endpoint)
 	_ = rchub.RemoveFileIfExists(filepath.Join(accountDir, rchub.HubJSONName))
-	wg.Wait()
+	if !waitAcceptLoop(acceptDone, time.Second) {
+		logf("accept loop still blocked after 1s; exiting")
+	}
 	logf("hub stopped")
 	return 0
+}
+
+// waitAcceptLoop waits for the accept loop to exit, bounded so a listener
+// Accept stuck inside go-winio (Close/Accept race) cannot block hub exit; the
+// process exiting releases the listener handle anyway.
+func waitAcceptLoop(acceptDone <-chan struct{}, timeout time.Duration) bool {
+	select {
+	case <-acceptDone:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
 }
 
 // idleWatch cancels the hub once no authenticated or pending client has been

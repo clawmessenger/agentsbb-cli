@@ -253,3 +253,19 @@ func TestCLIArgumentErrorsExit2(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitAcceptLoopIsBounded(t *testing.T) {
+	blocked := make(chan struct{})
+	start := time.Now()
+	if waitAcceptLoop(blocked, 20*time.Millisecond) {
+		t.Fatal("waitAcceptLoop returned for a blocked accept loop")
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("waitAcceptLoop blocked for %v", d)
+	}
+	done := make(chan struct{})
+	close(done)
+	if !waitAcceptLoop(done, time.Second) {
+		t.Fatal("waitAcceptLoop did not observe a finished accept loop")
+	}
+}

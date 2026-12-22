@@ -24,8 +24,8 @@ const (
 	managedBridgeEnv = "AGENTSBB_BRIDGE_MANAGED=1"
 
 	// bridgeBackoffBase..bridgeBackoffMaxExp: 0.5s exponential doubling up to
-	// 30s, then 60s once and 120s cap with a log line per attempt (protocol
-	// §8.2 / §14.2 revision; final table to be confirmed by errata).
+	// 30s (attempts 1..7), 60s from attempt 8, 120s cap from attempt 9; the
+	// 60s/120s tiers are warned per attempt (protocol §14.2 errata, merged).
 	bridgeBackoffBase        = 500 * time.Millisecond
 	bridgeBackoffMaxExp      = 30 * time.Second
 	bridgeBackoffSteady      = 60 * time.Second
