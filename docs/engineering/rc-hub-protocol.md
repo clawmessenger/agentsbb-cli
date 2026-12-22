@@ -181,7 +181,7 @@
 - `objectName` 必须在本协议注册类型集合内（§7）；`content` 必须是**合法 JSON 对象**（非空字符串），UTF-8 字节数 ≤ 262144（256 KiB）；否则 `invalid_params`。
 - `toUserId` / `targetId`：非空字符串，≤ 128 字符；`conversationType` 整数且 ∈ `{1,3,4}`（`sendPrivate` 固定为 1）。
 - 发送由 hub 串行转给唯一 bridge（沿用 bridge 既有发送队列/节流 220ms 与 20604/23406/23410 重试策略）；hub 不并行调用 bridge 发送。
-- 结果/错误映射：bridge 未运行/未连接/状态非 `connected` → `bridge_unavailable`；bridge 10s 内无响应 → `bridge_timeout`；bridge 返回错误或响应畸形 → `internal`（message 脱敏，不含 content/token）；客户端自身 RPC 限速或发送队列满 → `rate_limited`（不关闭）。
+- 结果/错误映射：bridge 未运行/未连接/状态非 `connected` → `bridge_unavailable`；bridge 10s 内无响应 → `bridge_timeout`；bridge 返回错误或响应畸形 → `internal`（message 脱敏，不含 content/token）；客户端自身显式 RPC 限速 → `rate_limited`（不关闭）；客户端事件队列/发送队列溢出 → 按 §9 尽力回 `slow_client` 后关闭并逐次计数 `eventsDroppedSlow`（2026-12-22 勘误，见 §14）。
 
 ### 6.1 `updateToken`
 
@@ -289,7 +289,7 @@
 
 ## 9. 安全与资源上限（冻结默认值）
 
-- 并发客户端上限 64；每客户端事件队列 512、发送队列 32；超限优先断开慢客户端（尝试发 `slow_client` 错误后关闭，不阻塞其它客户端 fanout），并计数 `eventsDroppedSlow`。
+- 并发客户端上限 64；每客户端事件队列 512、发送队列 32；任一队列溢出优先断开慢客户端（尝试发 `slow_client` 错误后关闭，不阻塞其它客户端 fanout），并逐次计数 `eventsDroppedSlow`（事件队列与发送队列两种溢出均计入；2026-12-22 勘误，见 §14）。
 - 握手超时 5s；单客户端 RPC 超时 10s；idle 退出 60s；认证失败限速见 §4.1。
 - 帧上限 1 MiB；`content` ≤ 256 KiB（262144 UTF-8 字节）；订阅 ≤ 64 项、每项 ≤ 64 字符；`id` ≤ 2^53-1。
 - 日志/`status`/错误响应/`hub.json`/argv 均不得含融云 token、appKey、原始 content、hub token（日志 user 标识需掩码，例如仅保留末 4 位时标 `****`）。
@@ -309,7 +309,7 @@ v6 §4.6 初始 12 个，其中 `token_mismatch` 在 S1 评审修订中移除（
 | `frame_too_large` | 单帧 > 1,048,576 字节 | 是（尽力回错误后关闭） | |
 | `bridge_unavailable` | 发送/连接操作时 bridge 未运行/未连接 | 否 | 可重试/等待 connection 事件 |
 | `bridge_timeout` | bridge RPC 10s 未响应 | 否 | |
-| `rate_limited` | 认证失败限速、客户端数超限、RPC/发送队列限速 | 握手/control 阶段为是；RPC 阶段为否 | |
+| `rate_limited` | 认证失败限速、客户端数超限、显式 RPC 限速（事件/发送队列溢出用 `slow_client` 关闭） | 握手/control 阶段为是；RPC 阶段为否 | |
 | `slow_client` | 客户端消费过慢导致队列超限 | 是（尽力回错误后关闭） | 计数 `eventsDroppedSlow` |
 | `internal` | hub 内部错误、bridge 返回错误/响应畸形 | 否 | message 脱敏 |
 | `auth_required` | 未认证连接发送 `hello`/`control` 以外方法 | 是 | |
@@ -344,6 +344,12 @@ v6 §4.6 初始 12 个，其中 `token_mismatch` 在 S1 评审修订中移除（
 - §14 第 5/6 项（SLO/控台）：仍待用户/运维输入，不阻塞 S1/S2；POC 增项见 §12。
 - 平台/CI/依赖/归档/开关/CLI/错误码/生命周期等按 v6 §13.1–13.2 执行；bridge 6 平台可行性结论：现有 `build-exe.mjs` 为宿主平台原生 Node SEA 构建（不可交叉编译），故 windows-amd64、linux-amd64、linux-arm64、darwin-arm64 4 平台可产 bridge（与 agentsbb release 4 平台一致）；xuangene 归档其余 2 平台（windows-arm64、darwin-amd64）只放 xuangene CLI，不放 hub/bridge，manifest 标 `rc_hub: unavailable`，CLI 纯轮询。xuangene-release 需增加原生平台构建 job（生成 bridge/hub）与 package 聚合；hub 可由 server module 交叉编译（CGO=0）。
 - 错误码数量与修订：v6 §4.6 初始 12 个（非 11）；S1 评审移除 `token_mismatch`（改状态门控，v1 不返回）并 +3 追加 = 14 个（见 §10）；另新增 §6.2 本地控制通道（仅凭 `hub.token` 的 status/shutdown）、`--bridge-path` 可选解析（§2.4/§8.2）、`helloTokenKept`/`tokenAdopted` 计数。
+
+## 14. 勘误（2026-12-22，评审：小s + 小王）
+
+- **队列溢出错误码归属**：§6 原句「客户端自身 RPC 限速或发送队列满 → `rate_limited`（不关闭）」废止，按 §9/§10 执行：`rate_limited` 仅用于认证失败限速、客户端数超限与显式 RPC 限速；事件队列（512）与发送（响应）队列（32）任一溢出，均尽力回 `slow_client` 后关闭慢客户端（不阻塞其它客户端 fanout）。
+- **计数口径**：`eventsDroppedSlow` 对事件队列溢出与发送（响应）队列溢出逐次计数。
+- **兼容性**：仅文档澄清/勘误，不改 `spec.json`/`fixtures.json`/线协议；S2 实现按此执行（PR #6 评审记录）。
 
 ---
 
