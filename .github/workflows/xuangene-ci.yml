@@ -1,0 +1,35 @@
+name: xuangene-ci
+
+on:
+  push:
+    paths:
+      - 'xuangene/**'
+      - '.github/workflows/xuangene-ci.yml'
+  pull_request:
+    paths:
+      - 'xuangene/**'
+      - '.github/workflows/xuangene-ci.yml'
+
+jobs:
+  xuangene:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: xuangene
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: xuangene/go.mod
+          cache-dependency-path: xuangene/go.sum
+      - name: Build
+        run: go build -o /tmp/xuangene ./cmd/xuangene
+      - name: Test
+        run: go test ./...
+      - name: gofmt
+        run: |
+          test -z "$(gofmt -l .)"
+      - name: go mod tidy drift
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum
