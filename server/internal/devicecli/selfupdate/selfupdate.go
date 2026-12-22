@@ -22,7 +22,7 @@ import (
 )
 
 // ReleasesRepo is the GitHub repo that publishes the CLI releases.
-const ReleasesRepo = "clawmessenger/agentsbb"
+const ReleasesRepo = "clawmessenger/agentsbb-cli"
 
 const (
 	StagedSuffix = ".new-"
