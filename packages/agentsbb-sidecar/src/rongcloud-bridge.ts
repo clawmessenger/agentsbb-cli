@@ -88,6 +88,12 @@ function writeLog(level: "warn" | "error", message: string, extra?: unknown): vo
 let imlibModule: typeof import("@rongcloud/imlib-next") | null = null;
 let selfUserId: string | undefined;
 let listenerAttached = false;
+let connectionListenerAttached = false;
+let connectCredentials: { appKey: string; token: string } | null = null;
+let explicitDisconnect = false;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectInFlight = false;
+let reconnectAttempt = 0;
 const customMessages = new Map<string, CommandMessageCtor>();
 const joinedChatrooms = new Set<string>();
 const sendThrottle = new SendThrottle();
@@ -147,6 +153,13 @@ async function connect(params: Record<string, unknown>): Promise<Record<string, 
   const appKey = typeof params.appKey === "string" ? params.appKey.trim() : "";
   const token = typeof params.token === "string" ? params.token.trim() : "";
   if (!appKey || !token) throw new Error("connect requires appKey and token");
+  connectCredentials = { appKey, token };
+  explicitDisconnect = false;
+  reconnectAttempt = 0;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   const imlib = await loadImlib();
   imlib.init({ appkey: appKey });
   joinedChatrooms.clear();
@@ -173,11 +186,63 @@ async function connect(params: Record<string, unknown>): Promise<Record<string, 
       }
     });
   }
+  if (!connectionListenerAttached) {
+    connectionListenerAttached = true;
+    imlib.addEventListener(imlib.Events.DISCONNECT, (code: number) => {
+      if (explicitDisconnect) return;
+      writeLog("warn", "connection disconnected: code=" + String(code ?? "unknown"));
+      writeFrame({ type: "event", event: "connection", data: { state: "disconnected", code: code ?? 0 } });
+      scheduleReconnect("disconnect:" + String(code ?? "unknown"));
+    });
+    imlib.addEventListener(imlib.Events.CONNECTED, () => {
+      if (explicitDisconnect) return;
+      reconnectAttempt = 0;
+      const uid = imlib.getCurrentUserId?.() || selfUserId || "";
+      if (uid) selfUserId = uid;
+      writeFrame({ type: "event", event: "connection", data: { state: "connected", selfUserId: selfUserId || "" } });
+    });
+  }
   const res = await imlib.connect(token);
   if (!res.isOk) throw new Error("imlib connect failed: " + res.code + " " + res.msg);
   selfUserId = res.data?.userId || imlib.getCurrentUserId() || undefined;
   writeFrame({ type: "event", event: "connection", data: { state: "connected", selfUserId: selfUserId || "" } });
   return { selfUserId: selfUserId || "" };
+}
+
+function scheduleReconnect(reason: string): void {
+  if (!connectCredentials || explicitDisconnect || reconnectTimer) return;
+  const attempt = reconnectAttempt++;
+  const delay = Math.min(30000, 1000 * 2 ** Math.min(attempt, 5)) + Math.floor(Math.random() * 500);
+  writeLog("warn", `scheduling reconnect in ${delay}ms reason=${reason} attempt=${attempt + 1}`);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void reconnectNow();
+  }, delay);
+}
+
+async function reconnectNow(): Promise<void> {
+  if (!connectCredentials || explicitDisconnect) return;
+  if (reconnectInFlight) {
+    scheduleReconnect("reconnect-busy");
+    return;
+  }
+  reconnectInFlight = true;
+  try {
+    const imlib = await loadImlib();
+    joinedChatrooms.clear();
+    const res = await imlib.connect(connectCredentials.token);
+    if (!res.isOk) throw new Error("imlib reconnect failed: " + res.code + " " + res.msg);
+    selfUserId = res.data?.userId || imlib.getCurrentUserId() || selfUserId;
+    reconnectAttempt = 0;
+    writeLog("warn", "reconnected successfully");
+    writeFrame({ type: "event", event: "connection", data: { state: "connected", selfUserId: selfUserId || "" } });
+  } catch (err) {
+    writeLog("warn", "reconnect failed: " + (err instanceof Error ? err.message : String(err)));
+    reconnectInFlight = false;
+    scheduleReconnect("retry");
+    return;
+  }
+  reconnectInFlight = false;
 }
 
 async function sendPrivate(params: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -239,6 +304,13 @@ async function sendConversation(params: Record<string, unknown>): Promise<Record
 }
 
 async function disconnect(): Promise<Record<string, unknown>> {
+  explicitDisconnect = true;
+  connectCredentials = null;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  reconnectAttempt = 0;
   joinedChatrooms.clear();
   if (imlibModule) {
     try {
@@ -298,6 +370,16 @@ function main(): void {
     process.stderr.write(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ") + "\n");
   };
   console.info = console.log;
+  // Keep the RPC sidecar alive if the RongCloud SDK raises from a background
+  // request handler (for example a transient "Illegal buffer" protobuf decode
+  // error). Letting Node exit here silently kills one agent's IM connection
+  // while the supervisor still believes the agent is online.
+  process.on("uncaughtException", (err: unknown) => {
+    writeLog("error", "uncaught exception: " + (err instanceof Error ? err.stack || err.message : String(err)));
+  });
+  process.on("unhandledRejection", (reason: unknown) => {
+    writeLog("error", "unhandled rejection: " + (reason instanceof Error ? reason.stack || reason.message : String(reason)));
+  });
 
   let buffer = "";
   process.stdin.setEncoding("utf8");

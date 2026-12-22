@@ -322,7 +322,14 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 
 	fmt.Fprintln(cmd.OutOrStdout(), "agentsbb run: connected and dispatching")
 	runErr := loop.Run(appCtx)
-	loop.Idle()
+	unexpectedClose := appCtx.Err() == nil
+	if unexpectedClose && runErr == nil {
+		runErr = errors.New("agentsbb run: RongCloud bridge closed unexpectedly")
+	}
+	stop()
+	if !unexpectedClose {
+		loop.Idle()
+	}
 	loop.Flush()
 	answeredTurns.Flush()
 	<-heartbeatDone
