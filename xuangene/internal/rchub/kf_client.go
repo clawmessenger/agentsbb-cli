@@ -28,6 +28,8 @@ func ParseSwitch(raw string) (enabled bool, warning string) {
 	case "1":
 		return true, ""
 	case "0", "":
+		// TODO(GA): per architect ruling, once POC graduates an unset value
+		// defaults to enabled (true); POC keeps it off.
 		return false, ""
 	default:
 		return false, fmt.Sprintf("invalid %s value %q; using default", SwitchEnv, raw)
@@ -201,7 +203,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		cfg.IdleTimeout = IdleTimeout
 	}
 	if cfg.dial == nil {
-		cfg.dial = dialEndpoint
+		// Production uses validated dialEndpoint; tests may inject cfg.dial.
 	}
 	if cfg.attachTimeout <= 0 {
 		cfg.attachTimeout = AttachTimeout
@@ -410,7 +412,7 @@ func (m *Manager) attachOrEnsure(ctx context.Context, creds Credentials, account
 		return nil, DegradeProtocolMismatch
 	}
 
-	if err := m.ensureHub(ctx, accountDir); err != nil {
+	if err := m.ensureHub(ctx, accountDir, endpoint); err != nil {
 		return nil, DegradeHubUnavailable
 	}
 	deadline := time.Now().Add(m.cfg.ensureTimeout)
@@ -455,7 +457,17 @@ func (m *Manager) tryAttach(ctx context.Context, creds Credentials, accountDir, 
 func (m *Manager) attachOnce(ctx context.Context, creds Credentials, accountDir, endpoint, hubToken string) (*session, *attachError) {
 	attachCtx, cancel := context.WithTimeout(ctx, m.cfg.attachTimeout)
 	defer cancel()
-	conn, err := m.cfg.dial(attachCtx, endpoint)
+	dial := m.cfg.dial
+	if dial == nil {
+		// Validate the endpoint's parent dir and socket before sending the
+		// RongCloud token to it (prevents forged hub sockets in /tmp).
+		if err := validateEndpoint(endpoint); err != nil {
+			m.logf("rc-hub endpoint rejected by permission check: %v", err)
+			return nil, &attachError{reason: DegradeHubUnavailable}
+		}
+		dial = dialEndpoint
+	}
+	conn, err := dial(attachCtx, endpoint)
 	if err != nil {
 		return nil, &attachError{reason: DegradeHubUnavailable}
 	}
@@ -556,12 +568,21 @@ func mustMarshal(v any) json.RawMessage {
 	return data
 }
 
-func (m *Manager) ensureHub(ctx context.Context, accountDir string) error {
-	if err := os.MkdirAll(accountDir, 0o700); err != nil {
-		return err
+func (m *Manager) ensureHub(ctx context.Context, accountDir, endpoint string) error {
+	if !ensurePrivateDir(accountDir) {
+		return errors.New("unsafe account directory")
 	}
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(accountDir, 0o700)
+	if endpointDir := filepath.Dir(endpoint); endpointDir != accountDir {
+		// The unix fallback directory lives under /tmp. If it already exists,
+		// it must be ours and 0700; never blindly reuse a foreign directory.
+		if _, err := os.Lstat(endpointDir); err == nil {
+			if err := checkPrivateDir(endpointDir); err != nil {
+				m.logf("rc-hub fallback directory rejected: %v", err)
+				return err
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
 	}
 	hubPath := findBinary(m.cfg.HubPath, "XUANGENE_RC_HUB_PATH", m.cfg.ExePath, HubBinaryName)
 	if hubPath == "" {
@@ -573,9 +594,15 @@ func (m *Manager) ensureHub(ctx context.Context, accountDir string) error {
 		m.logf("rc-bridge binary not found; falling back to polling")
 		return errors.New("bridge binary unavailable")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	args := []string{"serve", "--dir", accountDir, "--bridge-path", bridgePath,
 		"--idle-timeout", fmt.Sprintf("%ds", int(m.cfg.IdleTimeout/time.Second))}
-	cmd := exec.CommandContext(ctx, hubPath, args...)
+	// Do NOT use CommandContext: the hub is shared across clients and owns its
+	// own idle lifecycle. Killing it on this client's ctx cancellation would
+	// disrupt other attached clients.
+	cmd := exec.Command(hubPath, args...)
 	cmd.SysProcAttr = detachedSysProcAttr()
 	if err := cmd.Start(); err != nil {
 		m.logf("start rc-hub failed: %v", err)
@@ -583,6 +610,18 @@ func (m *Manager) ensureHub(ctx context.Context, accountDir string) error {
 	}
 	go func() { _ = cmd.Wait() }()
 	return nil
+}
+
+func ensurePrivateDir(path string) bool {
+	if _, err := os.Lstat(path); err == nil {
+		return checkPrivateDir(path) == nil
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return false
+	}
+	return checkPrivateDir(path) == nil
 }
 
 func (s *session) run(ctx context.Context) {

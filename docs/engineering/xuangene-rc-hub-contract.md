@@ -46,10 +46,14 @@
   `{protocolVersion, hubVersion, pid, endpoint, startedAt, accountKey}`（无 token/appKey/userId）、
   `hub.token`（每次启动 32 随机字节的 64 位小写 hex；客户端只去掉末尾 `\r`/`\n`）、`hub.log`
   （JSON 行脱敏，10 MiB×3）。
-- endpoint：Unix `<accountDir>/hub.sock`（`SO_PEERCRED` uid 校验）；路径 >100 字节两侧回退
-  `${TMPDIR:-/tmp}/agentsbb-rc-hub-<uid>/<accountKey>/hub.sock`（0700+属主校验），仍超限报错。
+- endpoint：Unix `<accountDir>/hub.sock`（目录 0700、socket 0600、`SO_PEERCRED` uid 校验）；
+  路径 >100 字节两侧回退 `${TMPDIR:-/tmp}/agentsbb-rc-hub-<uid>/<accountKey>/hub.sock`
+  （该目录也须 0700+owner=当前 uid），仍超限报错。客户端 **dial 前**对 endpoint 父目录做
+  owner/0700 校验，并对 socket Lstat 校验 owner=当前 uid、类型=socket、mode=0600（主路径与回退路径都适用）；
+  不满足拒绝连接并记降级（不泄露 token 内容）。`ensureHub` 对已存在的 accountDir/回退目录必须先校验
+  owner/0700，绝不盲目 `MkdirAll`/Chmod 复用他人目录；回退目录由 hub 侧同样强制创建/校验。
   Windows `\\.\pipe\agentsbb-rc-hub-<accountKey>`（当前用户 SID DACL + `ImpersonateNamedPipeClient`）。
-  依赖：`github.com/Microsoft/go-winio`（MIT）+ `golang.org/x/sys/unix`（v0.48.0, BSD-3-Clause）。
+  依赖：`github.com/Microsoft/go-winio`（v0.6.2, MIT）+ `golang.org/x/sys/unix`（v0.48.0, BSD-3-Clause）。
 - `unauthorized` 重读一次 `hub.token` 重试一次；仍失败降级。
 
 ### 1.2 CLI / 生命周期 / 降级
@@ -62,7 +66,9 @@
   不含 token/appKey/凭据）；exit 0/1/2/3（3=锁被占/`hub_busy`）。
 - 就绪判据 = connect + `hello` 成功；`hub.json` 仅提示。attach 单次预算 2s；失败 ensure：
   detached 启动 `serve`（凭据只经 IPC），最多等 10s（100ms 轮询）反复 attach；锁被占 exit 3 则继续
-  attach 既有 hub。失败降到回退路径（xuangene 纯轮询）。客户端重连退避 0.5s→30s+jitter，
+  attach 既有 hub。**hub 进程生命周期不绑定单个客户端/daemon 的 ctx**（不得用 `exec.CommandContext`
+  随客户端取消/退出而 Kill；启动前检查 ctx.Err 即可，退出由 hub 自身 idle-timeout 管理），
+  避免打断其他共享客户端。失败降到回退路径（xuangene 纯轮询）。客户端重连退避 0.5s→30s+jitter，
   连续 5 次快速失败后 60s 一次并记日志。
 - 末客户端断开后 `--idle-timeout`（默认 60s，0=常驻）停 bridge、清 `hub.json`/socket 并退出。
 - 版本：主版本必须相等；`protocol_mismatch` 显式报错并降级 `protocol_mismatch`，**不自动杀 hub**。

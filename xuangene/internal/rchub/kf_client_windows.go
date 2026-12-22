@@ -49,6 +49,11 @@ func checkPrivateFile(path string) error {
 	return nil
 }
 
+// Windows named pipe access is enforced by the per-user pipe DACL and
+// server-side ImpersonateNamedPipeClient; there is no filesystem socket to
+// stat on the client side.
+func validateEndpoint(string) error { return nil }
+
 func detachedSysProcAttr() *syscall.SysProcAttr {
 	const createNewProcessGroup = 0x00000200
 	const detachedProcess = 0x00000008

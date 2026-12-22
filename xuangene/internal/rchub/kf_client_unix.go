@@ -75,6 +75,33 @@ func checkPrivateFile(path string) error {
 	return nil
 }
 
+// validateEndpoint enforces the socket's parent directory (owner=uid, 0700)
+// and the socket itself (owner=uid, mode 0600) before the client sends the
+// RongCloud token in hello. Applies to both the primary and /tmp fallback.
+func validateEndpoint(endpoint string) error {
+	if err := checkPrivateDir(filepath.Dir(endpoint)); err != nil {
+		return fmt.Errorf("endpoint directory: %w", err)
+	}
+	info, err := os.Lstat(endpoint)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("%s is not a socket", endpoint)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("cannot read socket ownership")
+	}
+	if int(st.Uid) != os.Getuid() {
+		return errors.New("socket is not owned by current user")
+	}
+	if info.Mode().Perm() != 0o600 {
+		return fmt.Errorf("socket permissions are %04o, want 0600", info.Mode().Perm())
+	}
+	return nil
+}
+
 func detachedSysProcAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Setsid: true}
 }
