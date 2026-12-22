@@ -28,6 +28,7 @@ import (
 	"github.com/xuangene/xuangene/server/internal/cli"
 	"github.com/xuangene/xuangene/server/internal/daemon/execenv"
 	"github.com/xuangene/xuangene/server/internal/daemon/repocache"
+	"github.com/xuangene/xuangene/server/internal/rchub"
 	"github.com/xuangene/xuangene/server/internal/selfexec"
 	"github.com/xuangene/xuangene/server/pkg/agent"
 	"github.com/xuangene/xuangene/server/pkg/redact"
@@ -406,6 +407,7 @@ type Daemon struct {
 	// *sync.Mutex), serializing the "send Register, record what it carried"
 	// critical section (workspaceRegisterLock). Entries are never deleted — a
 	// daemon tracks a handful of workspaces, and a mutex for a workspace that
+	rcHubStatus func() rchub.RcHubStatus
 	// went away is a few bytes, not a leak worth a lifecycle.
 	registerSerial sync.Map
 
@@ -2028,6 +2030,12 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if err := d.resolveAuth(); err != nil {
 		return err
 	}
+
+	// === KF-BEGIN (3c7f6e21-9a54-4b8e-8f21-2d7c4f1a9b63) ===
+	// Shared RongCloud rc-hub thin client (additive status only; sends still
+	// use 12s polling). Must be wired before serveHealth snapshots health.
+	d.startRcHub(ctx)
+	// === KF-END (5e8a1b72-6c3d-4f09-a4d7-91b2e6c8f3a5) ===
 
 	// Bind and serve the health port before the (potentially slow) preflight,
 	// so `daemon start` and the desktop see a live "starting" daemon instead

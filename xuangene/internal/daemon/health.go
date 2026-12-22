@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/xuangene/xuangene/server/internal/daemon/repocache"
+	"github.com/xuangene/xuangene/server/internal/rchub"
 )
 
 // HealthResponse is returned by the daemon's local health endpoint.
@@ -76,6 +77,9 @@ type HealthResponse struct {
 	// older consumers see no change. Diagnostic only: nothing keys off it.
 	ReloadPendingReason string            `json:"reload_pending_reason,omitempty"`
 	Workspaces          []healthWorkspace `json:"workspaces"`
+	// RcHub is additive (KF): always present while /health responds; see the
+	// frozen zero-value semantics in rchub.RcHubStatus.
+	RcHub rchub.RcHubStatus `json:"rc_hub"`
 }
 
 type healthWorkspace struct {
@@ -333,6 +337,10 @@ func (d *Daemon) healthHandler(startedAt time.Time) http.HandlerFunc {
 			status = "running"
 		}
 
+		rcHub := rchub.DisabledRcHubStatus()
+		if d.rcHubStatus != nil {
+			rcHub = d.rcHubStatus()
+		}
 		resp := HealthResponse{
 			Status:                status,
 			PID:                   os.Getpid(),
@@ -352,6 +360,7 @@ func (d *Daemon) healthHandler(startedAt time.Time) http.HandlerFunc {
 
 			ReloadPendingReason: d.reloadPending(),
 			Workspaces:          wsList,
+			RcHub:               rcHub,
 		}
 		if reporter, ok := d.repoCache.(interface{ Activity() repocache.Activity }); ok {
 			activity := reporter.Activity()

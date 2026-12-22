@@ -320,10 +320,15 @@
   `next_attempt_at = now() + Backoff(attempts)`。
 - Backoff：`attempts<=2` 0s；3 → 15s；4 → 60s；5 → 5min；>5 → 30min。
 - sweep 另将 `status='queued'` 且 `retry_since <= now()-24h` 的消息置 `failed`。
-- **现状缺口**：ack `failed + retryable:true` 不检查 `attempts >= 5`，持久重试可超过 5 次
-  （仅受 24h 封顶与 backoff 约束）；attempts 上限目前只在 lease 过期路径生效。multica server
-  X2 PR 需补上 retryable ack 的 attempts 硬封顶（建议 `attempts >= 5` 直接 failed）并加测试；
-  在此之前该场景按已知限制记录，不阻塞契约冻结。
+- **冻结补齐规则（架构师 2026-12-22 裁决，multica server X2 PR 实现+测试）**：ack
+  `failed + retryable=true` 时先检查 `attempts >= KfAgentMessageMaxAttempts (5)` → **直接
+  `status='failed'`**（不再 requeue；`last_code` 用 ack 传入 code，空则用 `max_attempts`）；
+  否则再走 24h 封顶判断（`retry_since` 已存在且 `now >= retry_since+24h` → failed），再否则 requeue。
+  Backoff 保持（<=2 0s；3 15s；4 60s；5 5min；>5 30min）；sweep 的 attempts>=5→failed、
+  queued `retry_since<=now()-24h`→failed 保持不变。测试须覆盖：第 5 次 retryable ack→failed、
+  24h 封顶、backoff、lease 过期第 5 次→failed、与 sweep 一致。
+- **实现前按已知限制记录，不阻塞契约冻结**：multica server 代码尚未落该 attempts 硬封顶；
+  现状仅 lease 过期路径有 attempts>=5，retryable ack 持久重试可超过 5 次（仅受 24h/backoff 约束）。
 
 ## 3. X3：打包、更新、归档与诊断（冻结）
 
