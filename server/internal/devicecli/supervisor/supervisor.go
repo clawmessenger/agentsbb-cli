@@ -96,6 +96,9 @@ type Options struct {
 	OnStarted              func(agentKeys []string)
 	OnAgentsChanged        func(agentKeys []string)
 	OnStopped              func()
+	// Keystore receives unified-account fields from node credentials so
+	// terminal commands (doctor/status) can attach/probe without agent env.
+	Keystore *state.Keystore
 
 	// Test hooks; zero values fall back to the package constants above.
 	restartBaseDelay     time.Duration
@@ -281,6 +284,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.persistUnifiedAccounts(nodes)
 	if len(nodes) == 0 {
 		return errors.New("no agents bound to this device; select and bind agents in the web binding dialog first")
 	}
@@ -587,6 +591,22 @@ func (s *Supervisor) newManagedAgentLocked(
 	}
 }
 
+// persistUnifiedAccounts merges the latest unified-account fields from node
+// credentials into the keystore (never token/secret; no credentials logged).
+func (s *Supervisor) persistUnifiedAccounts(nodes []deviceapi.AgentCredential) {
+	if s.opts.Keystore == nil {
+		return
+	}
+	for _, node := range nodes {
+		if node.RongCloudUser == "" && !node.UnifiedAccount {
+			continue
+		}
+		if err := s.opts.Keystore.MergeUnifiedAccount(node.UnifiedAccount, node.RongCloudUser, ""); err != nil {
+			s.logf("supervisor: persist unified account fields failed: %v\n", err)
+		}
+	}
+}
+
 // refreshBoundAgents re-reads the device's bound agent list so bindings made
 // after the supervisor started are picked up without a manual CLI restart.
 // It only adds newly bound agents; existing processes are left untouched.
@@ -596,6 +616,7 @@ func (s *Supervisor) refreshBoundAgents(ctx context.Context, desired map[string]
 		s.logf("supervisor: refresh bound agents failed: %v\n", err)
 		return nil
 	}
+	s.persistUnifiedAccounts(nodes)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopping {

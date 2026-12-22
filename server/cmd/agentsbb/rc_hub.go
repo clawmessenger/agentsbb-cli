@@ -55,6 +55,18 @@ func rcHubSwitchFromEnv() (enabled bool, warning string) {
 	return rchubattach.ParseSwitch(raw)
 }
 
+// persistUnifiedAccount writes unified-account fields from the runtime
+// credentials into the keystore (no secrets; used for children spawned with
+// AGENTSBB_AGENT_CREDS).
+func persistUnifiedAccount(creds state.StoredCredentials, logf func(format string, args ...interface{})) {
+	if !creds.UnifiedAccount && creds.RongCloudUser == "" && creds.AppKey == "" {
+		return
+	}
+	if err := state.DefaultKeystore().MergeUnifiedAccount(creds.UnifiedAccount, creds.RongCloudUser, creds.AppKey); err != nil {
+		logf("rc-hub: persist unified account fields failed: %v", err)
+	}
+}
+
 // openRuntimeBridge picks the rc-hub attach path when enabled and healthy,
 // otherwise falls back to the legacy per-process sidecar. It also runs the
 // existing ConnectTransport token resolution/refresh semantics on the chosen
@@ -68,7 +80,7 @@ func openRuntimeBridge(appCtx context.Context, cfg bridgeOpenConfig) (loopBridge
 				return hb, self, nil
 			}
 			_ = hb.Close()
-			reason := rchubattach.ReasonTokenRejected
+			reason := rchubattach.ReasonHubUnavailable
 			if r := rchubattach.DegradeReason(cerr); r != "" {
 				reason = r
 			}
@@ -149,7 +161,6 @@ type hubBridge struct {
 	bridgePath string
 	hubPath    string
 	creds      state.StoredCredentials
-	api        devruntime.ConnectAPI
 	logf       func(format string, args ...interface{})
 
 	mu              sync.Mutex
@@ -161,6 +172,7 @@ type hubBridge struct {
 	attemptedTokens map[string]bool
 	reconnecting    bool
 	fatalErr        error
+	tokenRejected   atomic.Bool
 
 	refreshMu sync.Mutex
 
@@ -176,7 +188,6 @@ func newHubBridge(cfg bridgeOpenConfig, resolvedBridgePath string) *hubBridge {
 		bridgePath:      resolvedBridgePath,
 		hubPath:         cfg.hubPath,
 		creds:           cfg.creds,
-		api:             cfg.api,
 		logf:            cfg.logf,
 		attemptedTokens: make(map[string]bool),
 		messages:        make(chan rongcloudbridge.Message, 128),
@@ -242,15 +253,19 @@ func (h *hubBridge) Connect(ctx context.Context, appKey, token string) (string, 
 // waitConnected returns a client that reached connected, retrying once with
 // updateToken when the hello snapshot is auth_failed for the same token.
 func (h *hubBridge) waitConnected(ctx context.Context, client *rchubattach.Client, appKey, userID, token string) (*rchubattach.Client, error) {
-	ev, err := waitConnectionTerminal(ctx, client, 10*time.Second)
-	if err != nil {
-		return nil, err
+	ev := rchubattach.Event{State: client.State()}
+	if ev.State != rchub.StateConnected && ev.State != rchub.StateAuthFailed {
+		var err error
+		ev, err = waitConnectionTerminal(ctx, client, 10*time.Second)
+		if err != nil {
+			return nil, &rchubattach.DegradeError{Reason: rchubattach.ReasonHubUnavailable, Err: err}
+		}
 	}
 	if ev.State == rchub.StateConnected {
 		return client, nil
 	}
 	if ev.State != rchub.StateAuthFailed {
-		return nil, fmt.Errorf("rc-hub: unexpected connection state %q", ev.State)
+		return nil, &rchubattach.DegradeError{Reason: rchubattach.ReasonHubUnavailable, Err: fmt.Errorf("rc-hub: unexpected connection state %q", ev.State)}
 	}
 	h.mu.Lock()
 	already := h.attemptedTokens[token]
@@ -265,16 +280,27 @@ func (h *hubBridge) waitConnected(ctx context.Context, client *rchubattach.Clien
 	_, uerr := client.UpdateToken(callCtx, appKey, userID, token)
 	cancel()
 	if uerr != nil {
-		return nil, uerr
+		return nil, wrapUpdateTokenError(uerr)
 	}
-	ev2, err := waitConnectionTerminal(ctx, client, 10*time.Second)
-	if err != nil {
-		return nil, err
+	ev2 := rchubattach.Event{State: client.State()}
+	if ev2.State != rchub.StateConnected && ev2.State != rchub.StateAuthFailed {
+		var err error
+		ev2, err = waitConnectionTerminal(ctx, client, 10*time.Second)
+		if err != nil {
+			return nil, &rchubattach.DegradeError{Reason: rchubattach.ReasonHubUnavailable, Err: err}
+		}
 	}
 	if ev2.State == rchub.StateConnected {
 		return client, nil
 	}
 	return nil, &rchubattach.DegradeError{Reason: rchubattach.ReasonTokenRejected, Err: fmt.Errorf("auth_failed after same-token retry (state=%s)", ev2.State)}
+}
+
+func wrapUpdateTokenError(err error) error {
+	if rchubattach.DegradeReason(err) != "" {
+		return err
+	}
+	return &rchubattach.DegradeError{Reason: rchubattach.ReasonHubUnavailable, Err: err}
 }
 
 func waitConnectionTerminal(ctx context.Context, client *rchubattach.Client, timeout time.Duration) (rchubattach.Event, error) {
@@ -351,32 +377,27 @@ func (h *hubBridge) handleConnectionEvent(client *rchubattach.Client, ev rchubat
 		h.attemptedTokens = make(map[string]bool)
 		h.mu.Unlock()
 	case rchub.StateAuthFailed:
+		if h.tokenRejected.Load() {
+			return
+		}
 		go h.refreshTokenAfterAuthFailed(client)
 	}
 }
 
-// refreshTokenAfterAuthFailed follows the agentsbb ConnectTransport semantics
-// on the event path: unified accounts retry the same token once; otherwise
-// RefreshToken is called. A token already tried is refused (token_rejected)
-// so a bad token cannot loop.
+// refreshTokenAfterAuthFailed follows the unified-account semantics on the
+// event path: retry the same token once via updateToken; a second auth_failed
+// marks the session token_rejected without closing the transport (a daemon
+// restart would only loop) and logs once.
 func (h *hubBridge) refreshTokenAfterAuthFailed(client *rchubattach.Client) {
 	h.refreshMu.Lock()
 	defer h.refreshMu.Unlock()
-	if h.closed.Load() {
+	if h.closed.Load() || h.tokenRejected.Load() {
 		return
 	}
 	h.mu.Lock()
 	appKey, userID, token := h.appKey, h.userID, h.token
 	h.mu.Unlock()
 	candidate := token
-	if !h.creds.UnifiedAccount {
-		refreshed, err := h.api.RefreshToken(context.Background(), h.creds.NodeID)
-		if err != nil {
-			h.logf("rc-hub: token refresh failed: %v", err)
-			return
-		}
-		candidate = refreshed
-	}
 	h.mu.Lock()
 	already := h.attemptedTokens[candidate]
 	if !already {
@@ -384,7 +405,9 @@ func (h *hubBridge) refreshTokenAfterAuthFailed(client *rchubattach.Client) {
 	}
 	h.mu.Unlock()
 	if already {
-		h.logf("rc-hub degraded reason=%s: auth_failed after retrying the same token; no further refresh", rchubattach.ReasonTokenRejected)
+		if h.tokenRejected.CompareAndSwap(false, true) {
+			h.logf("rc-hub degraded reason=%s: auth_failed after retrying the same token; no further refresh", rchubattach.ReasonTokenRejected)
+		}
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -413,13 +436,18 @@ func (h *hubBridge) onClientDone(client *rchubattach.Client) {
 
 func (h *hubBridge) reconnectLoop(appKey, userID, token string) {
 	attempt := 0
+	fastFail := 0
 	for {
 		if h.closed.Load() {
 			return
 		}
 		attempt++
-		delay := rcHubReconnectDelay(attempt)
-		h.logf("rc-hub: reconnecting in %s (attempt %d)", delay, attempt)
+		delay := rcHubReconnectDelay(attempt, fastFail)
+		if delay == rcHubReconnectSlowDelay {
+			h.logf("rc-hub: warn: reattach backoff 60s steady (attempt %d, fastFail=%d)", attempt, fastFail)
+		} else {
+			h.logf("rc-hub: reconnecting in %s (attempt %d)", delay, attempt)
+		}
 		select {
 		case <-h.done:
 			return
@@ -428,6 +456,7 @@ func (h *hubBridge) reconnectLoop(appKey, userID, token string) {
 		if h.closed.Load() {
 			return
 		}
+		started := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		client, err := rchubattach.Connect(ctx, h.attachOptions(appKey, userID, token))
 		if err == nil {
@@ -455,30 +484,48 @@ func (h *hubBridge) reconnectLoop(appKey, userID, token string) {
 			h.closeDone()
 			return
 		}
+		// §8.1.6: a fast failure is one attempt finishing in <5s; waiting out
+		// the ensure budget is not fast.
+		fastFail = nextRCHubFastFail(fastFail, time.Since(started))
 		h.logf("rc-hub: reconnect attempt %d failed: %v", attempt, err)
 	}
 }
 
-// rcHubReconnectDelay: 0.5s doubling to 30s with ±20% jitter; from the 5th
-// consecutive fast failure it becomes a steady 60s to avoid fork storms.
-func rcHubReconnectDelay(attempt int) time.Duration {
-	const (
-		base = 500 * time.Millisecond
-		max  = 30 * time.Second
-		slow = 60 * time.Second
-	)
+const (
+	rcHubReconnectBaseDelay   = 500 * time.Millisecond
+	rcHubReconnectMaxDelay    = 30 * time.Second
+	rcHubReconnectSlowDelay   = 60 * time.Second
+	rcHubFastFailThreshold    = 5 * time.Second
+	rcHubFastFailSlowEnterAt  = 5
+	rcHubReconnectExpAttempts = 7
+)
+
+func nextRCHubFastFail(fastFail int, elapsed time.Duration) int {
+	if elapsed < rcHubFastFailThreshold {
+		return fastFail + 1
+	}
+	return 0
+}
+
+// rcHubReconnectDelay implements the agentsbb client reattach table (§8.1.6):
+// attempts 1..7 exponential 0.5s..30s with ±20% jitter (capped at 30s);
+// attempt >=8 or fastFail >=5 enters the steady 60s lane without jitter.
+func rcHubReconnectDelay(attempt, fastFail int) time.Duration {
 	if attempt <= 0 {
 		attempt = 1
 	}
-	if attempt >= 5 {
-		return slow
+	if attempt > rcHubReconnectExpAttempts || fastFail >= rcHubFastFailSlowEnterAt {
+		return rcHubReconnectSlowDelay
 	}
-	d := base << (attempt - 1)
-	if d > max {
-		d = max
+	d := rcHubReconnectBaseDelay << (attempt - 1)
+	if d > rcHubReconnectMaxDelay {
+		d = rcHubReconnectMaxDelay
 	}
-	jitter := 0.8 + 0.4*rand.Float64()
-	return time.Duration(float64(d) * jitter)
+	jittered := time.Duration(float64(d) * (0.8 + 0.4*rand.Float64()))
+	if jittered > rcHubReconnectMaxDelay {
+		jittered = rcHubReconnectMaxDelay
+	}
+	return jittered
 }
 
 func (h *hubBridge) SelfUserID() string {
@@ -491,6 +538,9 @@ func (h *hubBridge) Messages() <-chan rongcloudbridge.Message { return h.message
 func (h *hubBridge) Done() <-chan struct{}                    { return h.done }
 
 func (h *hubBridge) SendPrivate(ctx context.Context, toUserID, objectName, content string) error {
+	if h.tokenRejected.Load() {
+		return errors.New("rc-hub: token rejected; cannot send")
+	}
 	h.mu.Lock()
 	client := h.client
 	h.mu.Unlock()
@@ -501,6 +551,9 @@ func (h *hubBridge) SendPrivate(ctx context.Context, toUserID, objectName, conte
 }
 
 func (h *hubBridge) SendMessageTo(ctx context.Context, conversationType int, targetID, objectName, content string) error {
+	if h.tokenRejected.Load() {
+		return errors.New("rc-hub: token rejected; cannot send")
+	}
 	h.mu.Lock()
 	client := h.client
 	h.mu.Unlock()
@@ -560,16 +613,10 @@ func probeRCHubStatus(ctx context.Context, creds *state.StoredCredentials) (rcHu
 		st.DegradeReason = rchubattach.ReasonInvalidConfig
 		return st, warning
 	}
-	appKey := strings.TrimSpace(creds.AppKey)
-	if appKey == "" {
-		apiCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		value, err := newProbeAPI(creds).GetConfig(apiCtx)
-		cancel()
-		if err != nil || value == "" {
-			st.DegradeReason = rchubattach.ReasonInvalidConfig
-			return st, warning
-		}
-		appKey = value
+	appKey, err := resolveProbeAppKey(ctx, creds)
+	if err != nil {
+		st.DegradeReason = rchubattach.ReasonInvalidConfig
+		return st, warning
 	}
 	accountKey := rchub.AccountKey(appKey, creds.RongCloudUser)
 	accountDir := rchub.AccountDir(rchub.ResolveHubRootDir(""), accountKey)
@@ -596,6 +643,51 @@ func formatRCHubStatus(st rcHubStatus) string {
 
 func newProbeAPI(creds *state.StoredCredentials) *deviceapi.Client {
 	return deviceapi.New(normalizeServer(creds.ServerURL))
+}
+
+const (
+	rcHubAppKeyProbeTimeout = 2 * time.Second
+	rcHubAppKeyCacheTTL     = 10 * time.Minute
+)
+
+var rcHubAppKeyCache = struct {
+	sync.Mutex
+	entries map[string]probeAppKeyEntry
+}{entries: make(map[string]probeAppKeyEntry)}
+
+type probeAppKeyEntry struct {
+	value   string
+	expires time.Time
+}
+
+// resolveProbeAppKey prefers the stored appKey and otherwise fetches it with
+// a short timeout, caching the result so repeated status calls do not block.
+func resolveProbeAppKey(ctx context.Context, creds *state.StoredCredentials) (string, error) {
+	if v := strings.TrimSpace(creds.AppKey); v != "" {
+		return v, nil
+	}
+	key := normalizeServer(creds.ServerURL)
+	now := time.Now()
+	rcHubAppKeyCache.Lock()
+	if ent, ok := rcHubAppKeyCache.entries[key]; ok && now.Before(ent.expires) {
+		rcHubAppKeyCache.Unlock()
+		return ent.value, nil
+	}
+	rcHubAppKeyCache.Unlock()
+	apiCtx, cancel := context.WithTimeout(ctx, rcHubAppKeyProbeTimeout)
+	value, err := newProbeAPI(creds).GetConfig(apiCtx)
+	cancel()
+	value = strings.TrimSpace(value)
+	if err != nil || value == "" {
+		if err == nil {
+			err = errors.New("empty appKey from server config")
+		}
+		return "", err
+	}
+	rcHubAppKeyCache.Lock()
+	rcHubAppKeyCache.entries[key] = probeAppKeyEntry{value: value, expires: now.Add(rcHubAppKeyCacheTTL)}
+	rcHubAppKeyCache.Unlock()
+	return value, nil
 }
 
 // statusDaemonJSON mirrors the legacy daemon status text fields in JSON.

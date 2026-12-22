@@ -1,10 +1,13 @@
 package rchubattach
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -205,6 +208,108 @@ func waitClientEvent(t *testing.T, c *Client, want string) Event {
 		case <-timeout:
 			t.Fatalf("timed out waiting for connection event state=%q", want)
 		}
+	}
+}
+
+// startHelloErrorHub listens on a real hub endpoint and answers every hello
+// with the given protocol error frame.
+func startHelloErrorHub(t *testing.T, code string) (string, func()) {
+	t.Helper()
+	accountKey := rchub.AccountKey(testAppKey, testUserID)
+	dir := filepath.Join(t.TempDir(), accountKey)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.PrepareAccountDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.WriteHubToken(dir, testHubToken); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := rchub.ResolveEndpoint(dir, accountKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := rchub.ListenHub(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.WriteHubInfo(dir, rchub.HubInfo{
+		ProtocolVersion: rchub.ProtocolVersion, HubVersion: "2.0.0", PID: os.Getpid(),
+		Endpoint: endpoint, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), AccountKey: accountKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c rchub.Conn) {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				if _, _, _, err := rchub.ReadFrameLine(br, rchub.FrameMaxBytes); err != nil {
+					return
+				}
+				_, _ = fmt.Fprintf(c, "{\"id\":1,\"error\":{\"code\":%q,\"message\":\"test\"}}\n", code)
+			}(conn)
+		}
+	}()
+	return dir, func() { _ = ln.Close() }
+}
+
+func TestHelloBusinessErrorsSkipEnsure(t *testing.T) {
+	cases := []struct {
+		code   string
+		reason string
+	}{
+		{rchub.CodeProtocolMismatch, ReasonProtocolMismatch},
+		{rchub.CodeAccountMismatch, ReasonInvalidConfig},
+		{rchub.CodeInvalidParams, ReasonInvalidConfig},
+		{rchub.CodeUnauthorized, ReasonHubUnavailable},
+		{rchub.CodeRateLimited, ReasonHubUnavailable},
+		{rchub.CodeHubBusy, ReasonHubUnavailable},
+	}
+	for _, tc := range cases {
+		dir, stop := startHelloErrorHub(t, tc.code)
+		spawns := 0
+		opts := testOptions(dir)
+		opts.spawnHub = func(string, []string) error {
+			spawns++
+			return nil
+		}
+		_, err := Connect(context.Background(), opts)
+		got := DegradeReason(err)
+		stop()
+		if got != tc.reason {
+			t.Fatalf("code=%s reason=%q, want %q (err=%v)", tc.code, got, tc.reason, err)
+		}
+		if spawns != 0 {
+			t.Fatalf("code=%s spawned hub %d times, want 0", tc.code, spawns)
+		}
+	}
+}
+
+func TestResolveRejectsNonExecutableOnUnix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executable bit is POSIX-only")
+	}
+	path := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveHubPath(path); err == nil {
+		t.Fatal("resolveHubPath accepted non-executable file")
+	}
+	if _, err := resolveBridgePath(path); err == nil {
+		t.Fatal("resolveBridgePath accepted non-executable file")
+	}
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveHubPath(path); err != nil || got != path {
+		t.Fatalf("resolveHubPath executable = (%q, %v)", got, err)
 	}
 }
 

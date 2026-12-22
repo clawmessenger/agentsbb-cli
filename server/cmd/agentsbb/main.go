@@ -833,6 +833,7 @@ func runSupervisorCommand(cmd *cobra.Command, model string) error {
 		OnStarted:       writeSupervisorState,
 		OnAgentsChanged: writeSupervisorState,
 		OnStopped:       clearOwnState,
+		Keystore:        state.DefaultKeystore(),
 	})
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

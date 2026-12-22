@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,21 +50,60 @@ func TestRCHubSwitchAndReconnectBackoff(t *testing.T) {
 		t.Fatalf("switch unset -> (%v, %q), want POC default off without warning", enabled, warn)
 	}
 
-	checkRange := func(attempt int, lo, hi time.Duration) {
-		t.Helper()
-		got := rcHubReconnectDelay(attempt)
-		if got < lo || got > hi {
-			t.Fatalf("delay(attempt=%d)=%s, want [%s, %s]", attempt, got, lo, hi)
+	// 鎼?.1.6: attempts 1..7 exponential 0.5..30s 鍗?0% (capped 30s).
+	bands := []struct {
+		attempt int
+		lo, hi  time.Duration
+	}{
+		{1, 400 * time.Millisecond, 600 * time.Millisecond},
+		{2, 800 * time.Millisecond, 1200 * time.Millisecond},
+		{3, 1600 * time.Millisecond, 2400 * time.Millisecond},
+		{4, 3200 * time.Millisecond, 4800 * time.Millisecond},
+		{5, 6400 * time.Millisecond, 9600 * time.Millisecond},
+		{6, 12800 * time.Millisecond, 19200 * time.Millisecond},
+		{7, 24 * time.Second, 30 * time.Second},
+	}
+	for _, b := range bands {
+		var minGot, maxGot time.Duration
+		for i := 0; i < 200; i++ {
+			got := rcHubReconnectDelay(b.attempt, 0)
+			if got < b.lo || got > b.hi {
+				t.Fatalf("delay(attempt=%d)=%s, want [%s, %s]", b.attempt, got, b.lo, b.hi)
+			}
+			if minGot == 0 || got < minGot {
+				minGot = got
+			}
+			if got > maxGot {
+				maxGot = got
+			}
+		}
+		if minGot == maxGot {
+			t.Fatalf("delay(attempt=%d) jitter produced constant %s", b.attempt, minGot)
 		}
 	}
-	checkRange(1, 400*time.Millisecond, 600*time.Millisecond)
-	checkRange(2, 800*time.Millisecond, 1200*time.Millisecond)
-	checkRange(3, 1600*time.Millisecond, 2400*time.Millisecond)
-	checkRange(4, 3200*time.Millisecond, 4800*time.Millisecond)
-	for _, attempt := range []int{5, 6, 10} {
-		if got := rcHubReconnectDelay(attempt); got != 60*time.Second {
-			t.Fatalf("delay(attempt=%d)=%s, want 60s steady", attempt, got)
+	// attempt >=8 is steady 60s without jitter.
+	for _, attempt := range []int{8, 9, 12} {
+		for i := 0; i < 20; i++ {
+			if got := rcHubReconnectDelay(attempt, 0); got != 60*time.Second {
+				t.Fatalf("delay(attempt=%d)=%s, want 60s steady", attempt, got)
+			}
 		}
+	}
+	// fastFail >=5 forces 60s steady even on early attempts.
+	for _, attempt := range []int{1, 4, 7} {
+		if got := rcHubReconnectDelay(attempt, 5); got != 60*time.Second {
+			t.Fatalf("delay(attempt=%d, fastFail=5)=%s, want 60s", attempt, got)
+		}
+	}
+	if nextRCHubFastFail(0, 4*time.Second) != 1 || nextRCHubFastFail(4, 4999*time.Millisecond) != 5 {
+		t.Fatal("fast failure counter did not increment under 5s")
+	}
+	if nextRCHubFastFail(4, 5*time.Second) != 0 {
+		t.Fatal("non-fast failure did not reset fastFail")
+	}
+	// A fresh reconnect after success starts again at 0.5s with fastFail=0.
+	if got := rcHubReconnectDelay(1, 0); got > 600*time.Millisecond {
+		t.Fatalf("post-success reset delay=%s, want <=600ms", got)
 	}
 }
 
@@ -125,9 +167,22 @@ func TestRCHubStatusDegradeAndJSONNoSecrets(t *testing.T) {
 type stubRCHubBridge struct {
 	events   chan rchub.BridgeEvent
 	messages chan rchub.BridgeMessage
+	mu       sync.Mutex
+	connects int
 }
 
-func (b *stubRCHubBridge) Connect(context.Context, rchub.Credentials) error { return nil }
+func (b *stubRCHubBridge) Connect(context.Context, rchub.Credentials) error {
+	b.mu.Lock()
+	b.connects++
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *stubRCHubBridge) connectCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.connects
+}
 func (b *stubRCHubBridge) SendPrivate(context.Context, string, string, string) error {
 	return nil
 }
@@ -213,7 +268,7 @@ func TestProbeRCHubStatusWithInProcessHub(t *testing.T) {
 		t.Fatalf("rc_hub = %#v", decoded["rc_hub"])
 	}
 
-	// auth_failed with no other degrade reason maps to token_rejected (xuangene §1.6).
+	// auth_failed with no other degrade reason maps to token_rejected (xuangene 鎼?.6).
 	bridge.events <- rchub.BridgeEvent{State: rchub.StateAuthFailed, Reason: rchub.ReasonAuthFailed, Code: 20005, HasCode: true}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -228,6 +283,180 @@ func TestProbeRCHubStatusWithInProcessHub(t *testing.T) {
 	}
 	if warn != "" || st.DegradeReason != rchubattach.ReasonTokenRejected || !st.Attached {
 		t.Fatalf("auth_failed status = %+v warn=%q", st, warn)
+	}
+}
+
+func TestRCHubAttachAlreadyConnectedAndAuthFailedTwice(t *testing.T) {
+	hubRoot := t.TempDir()
+	t.Setenv("RC_HUB_DIR", hubRoot)
+	t.Setenv(rchubattach.EnvSwitch, "1")
+	creds := state.StoredCredentials{
+		NodeID: "u_1001", RongCloudUser: "u_1001", UnifiedAccount: true,
+		AppKey: "test-appkey", Token: "good-token", ServerURL: "http://127.0.0.1:1",
+	}
+	accountKey := rchub.AccountKey(creds.AppKey, creds.RongCloudUser)
+	dir := rchub.AccountDir(hubRoot, accountKey)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.PrepareAccountDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.WriteHubToken(dir, "hub-token"); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := rchub.ResolveEndpoint(dir, accountKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := rchub.ListenHub(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.WriteHubInfo(dir, rchub.HubInfo{
+		ProtocolVersion: rchub.ProtocolVersion, HubVersion: "2.0.0", PID: os.Getpid(),
+		Endpoint: endpoint, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), AccountKey: accountKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bridge := &stubRCHubBridge{events: make(chan rchub.BridgeEvent, 8), messages: make(chan rchub.BridgeMessage, 8)}
+	hub := rchub.New(rchub.Config{
+		AccountKey: accountKey, HubToken: "hub-token", HubVersion: "2.0.0", Endpoint: endpoint,
+		Executable: "test", PID: os.Getpid(), UserID: creds.RongCloudUser, StartedAt: time.Now(),
+	}, bridge)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go hub.ServeConn(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		hub.Close()
+		_ = ln.Close()
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	// The hub is already connected before the client attaches.
+	bridge.events <- rchub.BridgeEvent{State: rchub.StateConnected, SelfUserID: "u_1001"}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		st, _ := probeRCHubStatus(ctx, &creds)
+		if st.ConnectionState == rchub.StateConnected {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("hub never reached connected: %+v", st)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	var logBuf bytes.Buffer
+	var logMu sync.Mutex
+	cfg := bridgeOpenConfig{
+		creds: creds, api: deviceapi.New("http://127.0.0.1:1"), version: "2.0.0",
+		bridgePath: "fake-bridge", stderr: io.Discard, hubEnabled: true,
+		logf: func(format string, args ...interface{}) {
+			logMu.Lock()
+			defer logMu.Unlock()
+			t.Logf(format, args...)
+			logBuf.WriteString(fmt.Sprintf(format, args...))
+			logBuf.WriteString("\n")
+		},
+	}
+	rawBridge, self, err := openRuntimeBridge(ctx, cfg)
+	if err != nil {
+		t.Fatalf("openRuntimeBridge on already-connected hub: %v", err)
+	}
+	defer func() { _ = rawBridge.Close() }()
+	hb, ok := rawBridge.(*hubBridge)
+	if !ok {
+		t.Fatalf("bridge type = %T, want *hubBridge", rawBridge)
+	}
+	if self != "u_1001" {
+		t.Fatalf("selfUserID=%q, want u_1001", self)
+	}
+	// Let the hub's hello-triggered first bridge connect settle before counting.
+	settle := time.Now().Add(500 * time.Millisecond)
+	for bridge.connectCount() == 0 && time.Now().Before(settle) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	baseConnects := bridge.connectCount()
+
+	// First auth_failed: single same-token updateToken retry.
+	bridge.events <- rchub.BridgeEvent{State: rchub.StateAuthFailed, Reason: rchub.ReasonAuthFailed, Code: 20005, HasCode: true}
+	deadline = time.Now().Add(3 * time.Second)
+	for bridge.connectCount() <= baseConnects {
+		if time.Now().After(deadline) {
+			t.Fatal("first auth_failed did not trigger updateToken reconnect")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Second + third auth_failed: mark tokenRejected once, no further updateToken.
+	bridge.events <- rchub.BridgeEvent{State: rchub.StateAuthFailed, Reason: rchub.ReasonAuthFailed, Code: 20005, HasCode: true}
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		if err := rawBridge.SendPrivate(ctx, "u_2002", "RC:TxtMsg", `{"content":"hi"}`); err != nil {
+			if strings.Contains(err.Error(), "token rejected") {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("session did not enter tokenRejected state")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	bridge.events <- rchub.BridgeEvent{State: rchub.StateAuthFailed, Reason: rchub.ReasonAuthFailed, Code: 20005, HasCode: true}
+	time.Sleep(150 * time.Millisecond)
+	if got := bridge.connectCount(); got != baseConnects+1 {
+		t.Fatalf("bridge reconnect count=%d, want %d (no second updateToken)", got, baseConnects+1)
+	}
+	logMu.Lock()
+	logs := logBuf.String()
+	logMu.Unlock()
+	if strings.Count(logs, rchubattach.ReasonTokenRejected) != 1 {
+		t.Fatalf("token_rejected logged %d times, want once: %s", strings.Count(logs, rchubattach.ReasonTokenRejected), logs)
+	}
+	if err := rawBridge.SendMessageTo(ctx, 3, "g-1", "RC:TxtMsg", `{"content":"hi"}`); err == nil || !strings.Contains(err.Error(), "token rejected") {
+		t.Fatalf("SendMessageTo after tokenRejected = %v", err)
+	}
+	select {
+	case <-hb.Done():
+		t.Fatal("hubBridge Done closed on runtime token_rejected (want transport kept)")
+	default:
+	}
+	st, _ := probeRCHubStatus(ctx, &creds)
+	if st.ConnectionState != rchub.StateAuthFailed || st.DegradeReason != rchubattach.ReasonTokenRejected {
+		t.Fatalf("status after tokenRejected = %+v", st)
+	}
+}
+
+func TestProbeAppKeyFallbackCache(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"appKey":"fetched-appkey"}`)
+	}))
+	defer srv.Close()
+	t.Setenv(rchubattach.EnvSwitch, "1")
+	t.Setenv("RC_HUB_DIR", t.TempDir())
+	creds := &state.StoredCredentials{
+		ServerURL: srv.URL, UnifiedAccount: true, RongCloudUser: "u_1001", Token: "tok",
+	}
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		st, _ := probeRCHubStatus(ctx, creds)
+		if st.DegradeReason != rchubattach.ReasonHubUnavailable {
+			t.Fatalf("status[%d] = %+v, want hub_unavailable after config lookup", i, st)
+		}
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("GetConfig hits = %d, want 1 (cached)", got)
 	}
 }
 

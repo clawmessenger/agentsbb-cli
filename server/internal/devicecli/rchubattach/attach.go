@@ -59,6 +59,9 @@ func ParseSwitch(raw string) (enabled bool, warning string) {
 type DegradeError struct {
 	Reason string
 	Err    error
+	// skipEnsure marks errors returned after the hub answered hello with an
+	// application error frame: spawning serve cannot fix them (§8.1.4).
+	skipEnsure bool
 }
 
 func (e *DegradeError) Error() string {
@@ -366,8 +369,12 @@ func Attach(ctx context.Context, opts Options) (*Client, error) {
 	}
 	client, err2 := dialAndHello(ctx, opts, info, token2)
 	if err2 != nil {
-		if IsHubError(err2, rchub.CodeProtocolMismatch) {
-			return nil, &DegradeError{Reason: ReasonProtocolMismatch, Err: err2}
+		var de *DegradeError
+		if errors.As(err2, &de) {
+			return nil, de
+		}
+		if IsHubError(err2, rchub.CodeUnauthorized) {
+			return nil, &DegradeError{Reason: ReasonHubUnavailable, Err: err2, skipEnsure: true}
 		}
 		return nil, &DegradeError{Reason: ReasonHubUnavailable, Err: err2}
 	}
@@ -436,14 +443,19 @@ func dialAndHello(ctx context.Context, opts Options, info rchub.HubInfo, hubToke
 		if f.Error != nil {
 			_ = conn.Close()
 			he := &HubError{Code: f.Error.Code, Message: f.Error.Message}
-			switch f.Error.Code {
-			case rchub.CodeUnauthorized:
+			if f.Error.Code == rchub.CodeUnauthorized {
 				return nil, he
-			case rchub.CodeProtocolMismatch:
-				return nil, &DegradeError{Reason: ReasonProtocolMismatch, Err: he}
-			default:
-				return nil, &DegradeError{Reason: ReasonHubUnavailable, Err: he}
 			}
+			reason := ReasonHubUnavailable
+			switch f.Error.Code {
+			case rchub.CodeProtocolMismatch:
+				reason = ReasonProtocolMismatch
+			case rchub.CodeAccountMismatch, rchub.CodeInvalidParams:
+				reason = ReasonInvalidConfig
+			case rchub.CodeRateLimited, rchub.CodeHubBusy:
+				reason = ReasonHubUnavailable
+			}
+			return nil, &DegradeError{Reason: reason, Err: he, skipEnsure: true}
 		}
 		var res helloResult
 		if err := json.Unmarshal(f.Result, &res); err != nil {
@@ -471,6 +483,10 @@ func Connect(ctx context.Context, opts Options) (*Client, error) {
 	}
 	switch DegradeReason(err) {
 	case ReasonProtocolMismatch, ReasonInvalidConfig:
+		return nil, err
+	}
+	var de *DegradeError
+	if errors.As(err, &de) && de.skipEnsure {
 		return nil, err
 	}
 	hubPath, herr := resolveHubPath(opts.HubPath)
@@ -532,14 +548,14 @@ func resolveHubPath(explicit string) (string, error) {
 		name += ".exe"
 	}
 	if candidate != "" {
-		if st, err := os.Stat(candidate); err != nil || st.IsDir() {
-			return "", fmt.Errorf("rc-hub binary not found: %s", candidate)
+		if err := validateBinary(candidate); err != nil {
+			return "", err
 		}
 		return candidate, nil
 	}
 	if exe, err := os.Executable(); err == nil {
 		beside := filepath.Join(filepath.Dir(exe), name)
-		if st, err := os.Stat(beside); err == nil && !st.IsDir() {
+		if validateBinary(beside) == nil {
 			return beside, nil
 		}
 	}
@@ -559,14 +575,14 @@ func resolveBridgePath(explicit string) (string, error) {
 		name += ".exe"
 	}
 	if candidate != "" {
-		if st, err := os.Stat(candidate); err != nil || st.IsDir() {
-			return "", fmt.Errorf("bridge binary not found: %s", candidate)
+		if err := validateBinary(candidate); err != nil {
+			return "", err
 		}
 		return candidate, nil
 	}
 	if exe, err := os.Executable(); err == nil {
 		beside := filepath.Join(filepath.Dir(exe), name)
-		if st, err := os.Stat(beside); err == nil && !st.IsDir() {
+		if validateBinary(beside) == nil {
 			return beside, nil
 		}
 	}
@@ -574,6 +590,17 @@ func resolveBridgePath(explicit string) (string, error) {
 		return found, nil
 	}
 	return "", errors.New("bridge binary not found (set --bridge-path or AGENTSBB_BRIDGE_PATH)")
+}
+
+func validateBinary(path string) error {
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return fmt.Errorf("binary not found: %s", path)
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("binary not executable: %s", path)
+	}
+	return nil
 }
 
 // SelfUserID returns the userId from the hello result.

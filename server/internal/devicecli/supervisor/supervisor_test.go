@@ -16,7 +16,33 @@ import (
 	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/agents"
 	deviceapi "github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/api"
 	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/permissions"
+	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/state"
 )
+
+func TestPersistUnifiedAccountsWritesKeystore(t *testing.T) {
+	dir := t.TempDir()
+	ks := &state.Keystore{Path: filepath.Join(dir, "credentials.json")}
+	if err := ks.Save(state.StoredCredentials{
+		NodeID: "node-1", Token: "tok", CredentialID: "cred-1", DeviceSecret: "sec",
+		ServerURL: "https://example.invalid",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Supervisor{opts: Options{Keystore: ks, Stderr: &safeBuffer{}}}
+	s.persistUnifiedAccounts([]deviceapi.AgentCredential{{
+		Agent: "claude", RongCloudUser: "u_1001", UnifiedAccount: true,
+	}})
+	creds, err := ks.Load()
+	if err != nil || creds == nil {
+		t.Fatalf("load: %v %v", creds, err)
+	}
+	if !creds.UnifiedAccount || creds.RongCloudUser != "u_1001" {
+		t.Fatalf("supervisor did not persist unified fields: %+v", creds)
+	}
+	if creds.Token != "tok" || creds.CredentialID != "cred-1" || creds.DeviceSecret != "sec" {
+		t.Fatalf("supervisor persist touched secrets: %+v", creds)
+	}
+}
 
 type safeBuffer struct {
 	mu sync.Mutex
