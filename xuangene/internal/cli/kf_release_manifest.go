@@ -21,6 +21,41 @@ type KfReleaseArtifact struct {
 	Format string `json:"format"`
 	URL    string `json:"url"`
 	SHA256 string `json:"sha256"`
+	RcHub  string `json:"rc_hub"`
+}
+
+const (
+	KfRcHubAvailable   = "available"
+	KfRcHubUnavailable = "unavailable"
+)
+
+// kfRcHubAvailability returns the frozen rc_hub value for a platform. Only
+// platforms whose xuangene release carries hub+bridge are available.
+func kfRcHubAvailability(osName, arch string) string {
+	switch osName {
+	case "windows":
+		if arch == "amd64" {
+			return KfRcHubAvailable
+		}
+	case "linux":
+		if arch == "amd64" || arch == "arm64" {
+			return KfRcHubAvailable
+		}
+	case "macos":
+		if arch == "arm64" {
+			return KfRcHubAvailable
+		}
+	}
+	return KfRcHubUnavailable
+}
+
+// kfStaticRcHubValue treats missing/unknown manifest values conservatively as
+// unavailable.
+func kfStaticRcHubValue(v string) string {
+	if v == KfRcHubAvailable {
+		return KfRcHubAvailable
+	}
+	return KfRcHubUnavailable
 }
 
 // KfReleaseManifest 是 --manifest 的完整回答。失败时只带 ok/code/message：
@@ -85,6 +120,7 @@ type kfStaticArtifact struct {
 	Format string `json:"format"`
 	File   string `json:"file"`
 	SHA256 string `json:"sha256"`
+	RcHub  string `json:"rc_hub,omitempty"`
 }
 
 // manifest.json 是外部输入：file 直接拼进下载 URL，sha256 直接用于校验，
@@ -154,12 +190,14 @@ func KfBuildReleaseManifest() KfReleaseManifest {
 		if err != nil {
 			return kfManifestFailure("release-check-failed", err.Error())
 		}
+		osName := kfManifestOSName(target.OS)
 		artifacts = append(artifacts, KfReleaseArtifact{
-			OS:     kfManifestOSName(target.OS),
+			OS:     osName,
 			Arch:   target.Arch,
 			Format: kfManifestFormat(asset.Name),
 			URL:    url,
 			SHA256: sum,
+			RcHub:  kfRcHubAvailability(osName, target.Arch),
 		})
 	}
 	if len(artifacts) == 0 {
@@ -232,12 +270,14 @@ func kfManifestFromStatic(channel string, release *GitHubRelease, version string
 		if format == "" {
 			format = kfManifestFormat(a.File)
 		}
+		osName := kfManifestOSName(a.OS)
 		artifacts = append(artifacts, KfReleaseArtifact{
-			OS:     kfManifestOSName(a.OS),
+			OS:     osName,
 			Arch:   a.Arch,
 			Format: format,
 			URL:    url,
 			SHA256: a.SHA256,
+			RcHub:  kfStaticRcHubValue(a.RcHub),
 		})
 	}
 

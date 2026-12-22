@@ -108,14 +108,14 @@ func TestKfReleaseManifestListsEveryPlatformItHas(t *testing.T) {
 		t.Fatalf("artifacts = %d, want 3 (got %v)", len(got.Artifacts), got.Artifacts)
 	}
 	want := []KfReleaseArtifact{
-		{OS: "windows", Arch: "amd64", Format: "zip"},
-		{OS: "macos", Arch: "arm64", Format: "tar.gz"},
-		{OS: "linux", Arch: "amd64", Format: "tar.gz"},
+		{OS: "windows", Arch: "amd64", Format: "zip", RcHub: "available"},
+		{OS: "macos", Arch: "arm64", Format: "tar.gz", RcHub: "available"},
+		{OS: "linux", Arch: "amd64", Format: "tar.gz", RcHub: "available"},
 	}
 	for i, w := range want {
 		a := got.Artifacts[i]
-		if a.OS != w.OS || a.Arch != w.Arch || a.Format != w.Format {
-			t.Errorf("artifact[%d] = %s/%s (%s), want %s/%s (%s)", i, a.OS, a.Arch, a.Format, w.OS, w.Arch, w.Format)
+		if a.OS != w.OS || a.Arch != w.Arch || a.Format != w.Format || a.RcHub != w.RcHub {
+			t.Errorf("artifact[%d] = %s/%s (%s, %s), want %s/%s (%s, %s)", i, a.OS, a.Arch, a.Format, a.RcHub, w.OS, w.Arch, w.Format, w.RcHub)
 		}
 		if a.SHA256 == "" {
 			t.Errorf("artifact[%d] has an empty sha256", i)
