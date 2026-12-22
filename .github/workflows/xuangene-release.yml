@@ -30,7 +30,7 @@ jobs:
           go-version-file: xuangene/go.mod
           cache-dependency-path: xuangene/go.sum
       - name: Test
-        run: go test ./...
+        run: go test -timeout 30m ./...
 
   package:
     needs: test
@@ -76,6 +76,27 @@ jobs:
             -Version "${{ steps.version.outputs.value }}" `
             -ReleaseBase "${{ steps.version.outputs.base }}" `
             -ReleasesDir $out -Publish
+      - name: Smoke packaged version
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.value }}"
+          $verNum = $ver.TrimStart('v')
+          $zip = Join-Path $env:RUNNER_TEMP "kf-cli-release\$ver\xuangene-cli-$verNum-windows-amd64.zip"
+          $smoke = Join-Path $env:RUNNER_TEMP "kf-cli-smoke"
+          Remove-Item -Recurse -Force $smoke -ErrorAction SilentlyContinue
+          Expand-Archive -LiteralPath $zip -DestinationPath $smoke
+          $smokeHome = Join-Path $env:RUNNER_TEMP "kf-cli-smoke-home"
+          New-Item -ItemType Directory -Force -Path $smokeHome | Out-Null
+          $env:HOME = $smokeHome
+          $env:USERPROFILE = $smokeHome
+          $exe = Join-Path $smoke "xuangene.exe"
+          $raw = & $exe version --output json | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "packaged version smoke failed: exit $LASTEXITCODE" }
+          $doc = $raw | ConvertFrom-Json
+          if ($doc.version -ne $ver) { throw "packaged version = '$($doc.version)', want '$ver'" }
+          if ($doc.build_dirty_inputs -ne 0) { throw "packaged build_dirty_inputs = $($doc.build_dirty_inputs), want 0" }
+          if ($doc.os -ne "windows") { throw "packaged os = '$($doc.os)', want windows" }
+          Write-Host "packaged smoke ok: version=$($doc.version) commit=$($doc.commit) dirty=$($doc.build_dirty_inputs)"
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:

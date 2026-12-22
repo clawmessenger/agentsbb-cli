@@ -1,7 +1,7 @@
 // Package taskfailure is the canonical, refined taxonomy of values written
 // into agent_task_queue.failure_reason and chat_message.failure_reason.
 //
-// History: until MUL-1949, server/daemon code wrote one of a small handful
+// History: until MUL-1949, daemon code wrote one of a small handful
 // of coarse failure_reason values ("agent_error", "timeout",
 // "runtime_offline", …). The "agent_error" bucket grew to ~30% of all
 // failures and hid the real cause (provider 401, quota exceeded, context

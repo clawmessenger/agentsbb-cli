@@ -61,7 +61,7 @@ const concurrentRequestLimitWitness = "concurrent request limit"
 // would otherwise be claimed by the quota bucket via "limit").
 //
 // Why a substring classifier rather than structured error codes: the
-// 11 backend wrappers (server/pkg/agent/*) all surface upstream API
+// 11 backend wrappers (pkg/agent/*) all surface upstream API
 // failures verbatim in Result.Error, often as `API Error: 400 {...}`
 // or as raw stderr tails. Insisting on structured codes would require
 // touching every backend; a string classifier gives us refined
@@ -246,7 +246,7 @@ func Classify(rawError string) Reason {
 		return ReasonAgentModelNotFoundOrUnavailable
 
 	// 9. Empty / unparseable output from the agent CLI itself. These
-	//    strings come from server/pkg/agent/*.go wrappers and are
+	//    strings come from pkg/agent/*.go wrappers and are
 	//    stable.
 	case containsAny(lower,
 		"returned empty output",

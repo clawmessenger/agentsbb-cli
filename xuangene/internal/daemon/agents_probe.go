@@ -199,7 +199,7 @@ var probeAgentCLIs = func() map[string]AgentEntry {
 		agents["pi"] = e
 	}
 	// Built-in runtime identities (e.g. omp) are derived from the descriptor
-	// registry in server/pkg/agent/builtin_runtimes.go. Each one probes a
+	// registry in pkg/agent/builtin_runtimes.go. Each one probes a
 	// separate CLI independently so a host with both pi and omp installed gets
 	// two runtimes. The env prefix and default command come from the
 	// descriptor, so adding a new fork is a descriptor entry, not a probe edit.

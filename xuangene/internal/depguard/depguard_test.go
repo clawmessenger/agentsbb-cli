@@ -46,16 +46,22 @@ func TestCLIDependenciesStayInsideXuangeneModule(t *testing.T) {
 		t.Fatal("runtime.Caller failed")
 	}
 	moduleRoot := filepath.Join(filepath.Dir(file), "..", "..")
-	cmd := exec.Command("go", "list", "-deps", "./cmd/xuangene")
+	cmd := exec.Command("go", "list", "-test", "-deps", "./...")
 	cmd.Dir = moduleRoot
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("go list -deps ./cmd/xuangene: %v\n%s", err, out)
+		t.Fatalf("go list -test -deps ./...: %v\n%s", err, out)
 	}
 	const prefix = "github.com/xuangene/xuangene/server/"
 	seen := map[string]bool{}
 	for _, line := range strings.Split(string(out), "\n") {
 		pkg := strings.TrimSpace(line)
+		// `go list -test` emits test variants as "pkg [pkg.test]" and synthetic
+		// test main packages as "pkg.test"; both belong to their base package.
+		if idx := strings.Index(pkg, " ["); idx > 0 {
+			pkg = pkg[:idx]
+		}
+		pkg = strings.TrimSuffix(pkg, ".test")
 		if !strings.HasPrefix(pkg, prefix) {
 			continue
 		}
@@ -64,7 +70,8 @@ func TestCLIDependenciesStayInsideXuangeneModule(t *testing.T) {
 			t.Errorf("unexpected server package dependency: %s", pkg)
 		}
 	}
-	if len(seen) == 0 {
-		t.Fatal("go list -deps returned no server packages; dependency guard did not inspect the module")
+	if len(seen) < len(allowedServerPackages) {
+		t.Fatalf("go list -test -deps ./... saw %d xuangene server packages but whitelist has %d; dependency scan did not cover the whole module",
+			len(seen), len(allowedServerPackages))
 	}
 }

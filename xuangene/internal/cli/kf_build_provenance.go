@@ -1,6 +1,6 @@
 package cli
 
-// 构建痕迹：打包时 server/ + scripts/ 下有多少脏条目（设计门槛 ④）。
+// 构建痕迹：打包时 xuangene/ module 根目录下有多少脏条目（设计门槛 ④）。
 // 它只是痕迹，不是闸——脏树能否发布由打包脚本的警告和 CI 的 goreleaser
 // validate 决定。
 

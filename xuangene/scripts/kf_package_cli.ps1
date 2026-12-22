@@ -15,7 +15,7 @@
 #   - Archive names drop the leading "v" and match the daemon updater's asset
 #     template (xuangene-cli-<ver>-<os>-<arch>.zip for windows,
 #     .tar.gz for linux/darwin, see releaseAssetCandidates + releaseArchiveExtension
-#     in server/internal/cli/update.go), so the self-hosted update channel can
+#     in xuangene/internal/cli/update.go), so the self-hosted update channel can
 #     consume these archives without daemon-side changes.
 #   - Emits a GoReleaser-format checksums.txt ("<sha256>  <file>", lowercase
 #     hex) — the updater's SHA-256 verification is mandatory and fails closed
@@ -144,6 +144,49 @@ Offending tag:    $Tag $(if ($Cmp -eq 0) { "(re-release of the same tag is forbi
     }
 }
 
+# --- publish directory guard ----------------------------------------------------
+# Resolve the target and enforce cross-machine monotonicity before building:
+# CI checkouts have an empty dist/, so the dist soft check alone cannot see what
+# was already published. latest.json is absent on a first publish (allowed).
+$PublishTarget = $null
+if ($Publish) {
+    $ReleasesDir = Resolve-KfReleasesDir
+    $LatestPointer = Join-Path $ReleasesDir "latest.json"
+    if (Test-Path -LiteralPath $LatestPointer) {
+        $LatestRaw = Get-Content -LiteralPath $LatestPointer -Raw
+        $LatestDoc = $null
+        try {
+            $LatestDoc = $LatestRaw | ConvertFrom-Json
+        } catch {
+            throw "Cannot parse published latest.json at $LatestPointer`: $($_.Exception.Message)"
+        }
+        $LatestTag = ""
+        if ($null -ne $LatestDoc) {
+            $LatestProp = $LatestDoc.PSObject.Properties['tag_name']
+            if ($null -ne $LatestProp) { $LatestTag = [string]$LatestProp.Value }
+        }
+        if ($LatestTag -cnotmatch '^v\d+\.\d+\.\d+(\.\d+)?$') {
+            throw "Published latest.json has invalid or missing tag_name '$LatestTag': $LatestPointer"
+        }
+        $Cmp = Compare-KfVersion $Version $LatestTag
+        if ($Cmp -le 0) {
+            throw @"
+Version '$Version' must be strictly greater than the published latest tag.
+Published latest: $LatestTag ($LatestPointer)
+Offending tag:    $Version $(if ($Cmp -eq 0) { "(re-release of the same tag is forbidden — cut a higher version instead)" } else { "(rollback is forbidden)" })
+"@
+        }
+    }
+    $PublishTarget = Join-Path $ReleasesDir $Version
+    if (Test-Path -LiteralPath $PublishTarget) {
+        throw @"
+Target already exists: $PublishTarget
+Immutable publishing: a version directory is never overwritten.
+Cut a higher version instead, or remove the directory by hand if this is a local test.
+"@
+    }
+}
+
 $ServerDir = $ModuleRoot
 # Windows bsdtar writes 0666 for every member (no unix mode concept), which
 # leaves the extracted binary non-executable for manual tar.gz installs.
@@ -206,9 +249,10 @@ if (-not $ShortCommit) { $ShortCommit = "unknown" }
 $Date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 
 # Warn (not block) on dirty build inputs: -X main.commit then names HEAD, not
-# the exact bytes being shipped. Only server/ and scripts/ affect the binary;
-# unrelated files elsewhere (docs, screenshots, tmp/) must not turn this into
-# background noise that hides a real dirty build.
+# the exact bytes being shipped. Only files under the xuangene module (which
+# includes scripts/) affect the binary; unrelated files elsewhere (docs,
+# screenshots, tmp/) must not turn this into background noise that hides a real
+# dirty build.
 # PS 5.1: any git stderr aborts here (ErrorActionPreference=Stop). Do not silence
 # it with 2>&1 | Out-Null — that reintroduces the silent pass this guard exists to stop.
 $Dirty = @(git -C $ModuleRoot status --porcelain -- . 2>$null)
@@ -241,8 +285,8 @@ function Build-Package {
     $Ldflags = "-s -w -X main.version=$Version -X main.commit=$ShortCommit -X main.date=$Date -X main.buildKind=release"
     $Base = $ReleaseBase.TrimEnd("/")
     $Ldflags += " -X github.com/xuangene/xuangene/server/internal/cli.kfReleaseBaseDefault=$Base"
-    # Build provenance, not a gate: how many dirty entries under server/+scripts/
-    # at packing time. 0 = clean, N = dirty; the key is absent when someone
+    # Build provenance, not a gate: how many dirty entries under xuangene/ at
+    # packing time. 0 = clean, N = dirty; the key is absent when someone
     # bypasses this script (plain go build / goreleaser), which is itself a fact.
     $Ldflags += " -X github.com/xuangene/xuangene/server/internal/cli.kfBuildDirtyInputs=$($Dirty.Count)"
 
@@ -383,7 +427,7 @@ Write-Host "  -> $ArtifactManifestPath ($($ArtifactEntries.Count) artifacts)"
 
 # --- latest.json (GitHub-Release-shaped manifest) -----------------------------
 # Shape mirrors the GitHub Release API subset the daemon already parses
-# (GitHubRelease in server/internal/cli/update.go): tag_name + assets[].name +
+# (GitHubRelease in xuangene/internal/cli/update.go): tag_name + assets[].name +
 # assets[].browser_download_url (must be absolute — the updater GETs it raw).
 # checksums.txt is listed as an asset too: findChecksumManifestAsset refuses to
 # install when it is absent from the assets list.
@@ -416,15 +460,7 @@ Write-Host "KF release ready: $ReleaseDir"
 
 # --- publish to server release directory ---------------------------------------
 if ($Publish) {
-    $ReleasesDir = Resolve-KfReleasesDir
-    $Target = Join-Path $ReleasesDir $Version
-    if (Test-Path -LiteralPath $Target) {
-        throw @"
-Target already exists: $Target
-Immutable publishing: a version directory is never overwritten.
-Cut a higher version instead, or remove the directory by hand if this is a local test.
-"@
-    }
+    $Target = $PublishTarget
     Copy-Item -Path $ReleaseDir -Destination $Target -Recurse
     Copy-Item -Path (Join-Path $ReleaseDir "latest.json") -Destination (Join-Path $ReleasesDir "latest.json") -Force
     Write-Host "Published: $Target"

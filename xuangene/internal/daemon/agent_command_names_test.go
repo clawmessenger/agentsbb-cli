@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/xuangene/xuangene/server/pkg/agent"
 )
 
 // TestDefaultAgentCommandNamesCoversAllProbes guards the invariant documented
@@ -29,6 +31,19 @@ import (
 // a future move fails loudly instead of vacuously passing.
 const probeSourceFile = "agents_probe.go"
 
+// agentTestModulePath resolves paths from the xuangene module root, independent
+// of the package working directory and of how many levels a test file sits below it.
+func agentTestModulePath(t *testing.T, parts ...string) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	root := filepath.Join(filepath.Dir(file), "..", "..")
+	all := append([]string{root}, parts...)
+	return filepath.Join(all...)
+}
+
 func TestDefaultAgentCommandNamesCoversAllProbes(t *testing.T) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, probeSourceFile, nil, 0)
@@ -41,7 +56,22 @@ func TestDefaultAgentCommandNamesCoversAllProbes(t *testing.T) {
 		known[name] = true
 	}
 
+	builtinCommands := make(map[string]bool)
+	for _, name := range agent.BuiltinRuntimeCommands() {
+		builtinCommands[name] = true
+	}
+	if len(builtinCommands) == 0 {
+		t.Fatal("agent.BuiltinRuntimeCommands() is empty; dynamic builtin probe coverage cannot be verified")
+	}
+	expectedLiteral := 0
+	for _, name := range defaultAgentCommandNames {
+		if !builtinCommands[name] {
+			expectedLiteral++
+		}
+	}
+
 	var missing []string
+	literalProbes := make(map[string]bool)
 	var probeCalls int
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -66,19 +96,72 @@ func TestDefaultAgentCommandNamesCoversAllProbes(t *testing.T) {
 		if len(name) >= 2 {
 			name = name[1 : len(name)-1] // strip surrounding quotes
 		}
+		literalProbes[name] = true
 		if !known[name] {
 			missing = append(missing, name)
 		}
 		return true
 	})
 
+	// Built-in runtime identities (currently omp) are probed by a dynamic loop
+	// over agent.BuiltinRuntimes using desc.DefaultCommand, so their command names
+	// are not BasicLit arguments at a probe(env, "name", model) call site. Assert
+	// that loop still exists so the dynamic half of the coverage cannot silently vanish.
+	var builtinProbeLoop bool
+	ast.Inspect(file, func(n ast.Node) bool {
+		rangeStmt, ok := n.(*ast.RangeStmt)
+		if !ok {
+			return true
+		}
+		sel, ok := rangeStmt.X.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "BuiltinRuntimes" {
+			return true
+		}
+		ast.Inspect(rangeStmt.Body, func(m ast.Node) bool {
+			call, ok := m.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			ident, ok := call.Fun.(*ast.Ident)
+			if !ok || ident.Name != "probe" || len(call.Args) < 2 {
+				return true
+			}
+			arg, ok := call.Args[1].(*ast.SelectorExpr)
+			if ok && arg.Sel.Name == "DefaultCommand" {
+				builtinProbeLoop = true
+			}
+			return true
+		})
+		return true
+	})
+	if !builtinProbeLoop {
+		t.Fatalf("%s must probe agent.BuiltinRuntimes entries via desc.DefaultCommand inside a range loop", probeSourceFile)
+	}
+
 	// Without this the whole test passes vacuously the moment probeAgentCLIs
 	// moves to another file, which is exactly how this guard failed before.
-	if probeCalls < len(defaultAgentCommandNames) {
-		t.Fatalf("found only %d probe() call(s) with a literal command name in %s, "+
-			"expected at least %d (one per default agent command); "+
+	if probeCalls < expectedLiteral {
+		t.Fatalf("found only %d literal probe() call(s) with a literal command name in %s, "+
+			"expected at least %d non-builtin default agent commands "+
+			"(the other %d builtin command(s) are covered by the dynamic agent.BuiltinRuntimes loop); "+
 			"did the probe loop move, or is a provider probed without probe()?",
-			probeCalls, probeSourceFile, len(defaultAgentCommandNames))
+			probeCalls, probeSourceFile, expectedLiteral, len(builtinCommands))
+	}
+
+	var missingProbes []string
+	for _, name := range defaultAgentCommandNames {
+		if builtinCommands[name] {
+			continue
+		}
+		if !literalProbes[name] {
+			missingProbes = append(missingProbes, name)
+		}
+	}
+	if len(missingProbes) > 0 {
+		sort.Strings(missingProbes)
+		t.Fatalf("defaultAgentCommandNames entries without a literal probe() in %s: %v; "+
+			"add the missing probe() call or the GUI-launched daemon cannot resolve these agents via the login shell",
+			probeSourceFile, missingProbes)
 	}
 
 	if len(missing) > 0 {
@@ -89,7 +172,7 @@ func TestDefaultAgentCommandNamesCoversAllProbes(t *testing.T) {
 }
 
 func TestAgentCLIGuardCoversDefaultCommands(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "agent-cli-command-names.txt"))
+	data, err := os.ReadFile(agentTestModulePath(t, "scripts", "agent-cli-command-names.txt"))
 	if err != nil {
 		t.Fatalf("read agent CLI guard names: %v", err)
 	}
@@ -130,8 +213,8 @@ func TestAgentCLIGuardDetectsSwallowedFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the full guarded backend suite runs on Linux/macOS")
 	}
-	script := filepath.Join("..", "..", "..", "scripts", "go-test-with-agent-cli-guard.sh")
-	cmd := exec.Command(script, "--", "/bin/sh", "-c", "claude --version --token super-secret >/dev/null 2>&1 || true")
+	script := agentTestModulePath(t, "scripts", "go-test-with-agent-cli-guard.sh")
+	cmd := exec.Command("bash", script, "--", "/bin/sh", "-c", "claude --version --token super-secret >/dev/null 2>&1 || true")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("guard succeeded after a swallowed agent CLI failure: %s", out)
@@ -153,8 +236,8 @@ func TestAgentCLIGuardFailsClosedWhenSetupFails(t *testing.T) {
 		t.Fatalf("write invalid temp directory fixture: %v", err)
 	}
 	executedMarker := filepath.Join(t.TempDir(), "executed")
-	script := filepath.Join("..", "..", "..", "scripts", "go-test-with-agent-cli-guard.sh")
-	cmd := exec.Command(script, "--", "/bin/sh", "-c", "printf ran >\"$1\"", "sh", executedMarker)
+	script := agentTestModulePath(t, "scripts", "go-test-with-agent-cli-guard.sh")
+	cmd := exec.Command("bash", script, "--", "/bin/sh", "-c", "printf ran >\"$1\"", "sh", executedMarker)
 	cmd.Env = append(os.Environ(), "TMPDIR="+invalidTempDir)
 	out, err := cmd.CombinedOutput()
 	if err == nil {

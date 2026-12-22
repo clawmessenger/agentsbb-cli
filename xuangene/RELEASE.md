@@ -28,7 +28,8 @@ cd agentsbb_cli
   权限 `0755`；不含 sidecar。
 - 同目录生成：`checksums.txt`（GoReleaser 格式）、`manifest.json`（静态工件清单）、
   `latest.json`（更新器使用的 GitHub Release 形状清单）。
-- 版本单调：`dist/kf-release/` 已有版本只能严格递增，禁止同版本重发/回滚；
+- 版本单调：`dist/kf-release/` 已有版本只能严格递增，禁止同版本重发/回滚；`-Publish` 在构建前
+  还会对照 ReleasesDir 的 `latest.json` `tag_name` 检查严格递增（首次发布无 `latest.json` 放行），
   版本不可变，需要修复时发更高版本。
 
 ## 发布流程
@@ -40,9 +41,10 @@ cd agentsbb_cli
 1. 打并推送 tag `agentsbb-vX.Y.Z`。
 2. GitHub Actions `xuangene-release.yml`（测试 job 在 ubuntu-latest；打包 job 在
    windows-latest / pwsh，依赖测试 job）：
-   - 测试 job 在 `xuangene/` 运行 `go test ./...`（Linux 环境无 Windows 平台基线失败）；
+   - 测试 job 在 `xuangene/` 运行 `go test -timeout 30m ./...`（Linux 环境无 Windows 平台基线失败）；
    - 打包 job 解析 tag 去掉 `agentsbb-` 前缀得到 `vX.Y.Z`，并读取 `XUANGENE_RELEASE_BASE`；
    - 运行 `kf_package_cli.ps1 -Publish` 到临时 ReleasesDir，产出 6 平台归档与三份清单；
+   - 解压 windows-amd64 归档执行 `xuangene.exe version --output json` 冒烟（校验 version、`build_dirty_inputs == 0`、`os == windows`）；
    - 上传 artifact，不写任何本机/发布机目录。
 3. 发布机（或自托管 runner）拉取该 commit / artifact 后执行 `-Publish` 写正式
    releases 目录（路径由发布机本地 `.env` 的 `KF_CLI_RELEASES_DIR` 或

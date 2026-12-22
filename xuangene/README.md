@@ -39,8 +39,10 @@ gofmt -l .
 ```
 
 Go 版本见 `go.mod`（1.26.6）。CI 定义在 `.github/workflows/xuangene-ci.yml`，覆盖构建、
-测试、`gofmt` 与 `go mod tidy` 漂移检查。`internal/depguard` 断言 CLI 依赖不越出本
-module 迁入的包白名单（26 个包，即 `go list ./...` 全部，含 `internal/shellguard`）。
+测试（常规包与 `pkg/agent` 分开、`pkg/agent` 用 `-p 2 -parallel 2` 节流，`-timeout 30m`）、
+`go test -race`（关键纯逻辑包）、`go vet ./...`、`gofmt` 与 `go mod tidy` 漂移检查。
+`internal/depguard` 通过 `go list -test -deps ./...` 断言 CLI 依赖不越出本 module 迁入的包
+白名单（26 个包，即 `go list ./...` 全部，含 `internal/shellguard`）。
 
 ## 打包与发布
 
@@ -56,7 +58,9 @@ cd agentsbb_cli
   `checksums.txt` + `manifest.json` + `latest.json`）。
 - `-Publish` 时 releases 目录解析顺序：`-ReleasesDir` > `KF_CLI_RELEASES_DIR` 环境变量 >
   `xuangene/.env` 中 `KF_CLI_RELEASES_DIR`；三者都未配置会明确报错。
-- 版本单调保护检查 `xuangene/dist/kf-release/` 已有历史版本。
+- 版本单调保护检查 `xuangene/dist/kf-release/` 已有历史版本；`-Publish` 还会在构建前对照
+  ReleasesDir 的 `latest.json` `tag_name` 检查目标版本必须严格递增（首次发布无 `latest.json`
+  时放行，非法 `tag_name` 或目标版本目录已存在直接报错）。
 - 归档保持单文件（仅 `xuangene(.exe)`），安装/自更新契约不变；sidecar 不在本阶段归档内。
 - 统一版本从 `v2.0.0` 起、tag `agentsbb-vX.Y.Z`、CI artifact 与发布机 `-Publish` 流程见
   `xuangene/RELEASE.md`。
