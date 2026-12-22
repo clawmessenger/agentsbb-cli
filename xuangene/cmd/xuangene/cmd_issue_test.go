@@ -3409,7 +3409,8 @@ func keysOf(m map[string]any) []string {
 
 // TestValidIssueFieldsMatchListEndpointShape guards validIssueFields (the
 // --fields whitelist) against drifting from the shared list-endpoint fixture
-// (mirrored by the server-side handler contract test).
+// (a CLI-side copy of handler.IssueResponse's list JSON shape; no server
+// package import).
 func TestValidIssueFieldsMatchListEndpointShape(t *testing.T) {
 	realKeys := keysOf(fullTestIssue(t))
 

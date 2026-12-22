@@ -40,7 +40,7 @@ gofmt -l .
 
 Go 版本见 `go.mod`（1.26.6）。CI 定义在 `.github/workflows/xuangene-ci.yml`，覆盖构建、
 测试、`gofmt` 与 `go mod tidy` 漂移检查。`internal/depguard` 断言 CLI 依赖不越出本
-module 迁入的包白名单（21 个包，含新增的 `internal/shellguard`）。
+module 迁入的包白名单（26 个包，即 `go list ./...` 全部，含 `internal/shellguard`）。
 
 ## 打包与发布
 

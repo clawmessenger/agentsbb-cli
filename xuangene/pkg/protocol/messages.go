@@ -153,6 +153,7 @@ type ShellTaskAvailablePayload struct {
 	DaemonID string `json:"daemon_id"`
 	TaskID   string `json:"task_id"`
 }
+
 // === KF-END (28b68148-8af1-4e01-a56e-af33b422d059) ===
 
 // RuntimeProfilesChangedPayload is sent from server to daemon as a wakeup hint

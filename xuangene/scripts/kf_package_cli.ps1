@@ -271,10 +271,12 @@ $SavedEnv = @{
 
 # Build the tar helper once, for the host. The loop below sets GOOS/GOARCH to
 # each cross target before packing; a `go run` there would try to execute a
-# darwin/linux binary on Windows.
+# darwin/linux binary on Windows. Build it outside the module with the host go:
+# the helper only needs the standard library, and staying out of go.mod avoids
+# a toolchain auto-switch just to compile scripts/kf_tar.go.
 $KfTarExe = Join-Path $env:TEMP "kf-tar-tool-$PID"
 if ($env:OS -eq "Windows_NT") { $KfTarExe += ".exe" }
-Push-Location $ServerDir
+Push-Location $env:TEMP
 try {
     Remove-Item Env:\GOOS -ErrorAction SilentlyContinue
     Remove-Item Env:\GOARCH -ErrorAction SilentlyContinue

@@ -51,7 +51,6 @@ func TestParseFlexDuration_Invalid(t *testing.T) {
 	}
 }
 
-
 // setTestHome redirects both HOME and USERPROFILE to a fresh temp dir. Go's
 // os.UserHomeDir reads %USERPROFILE% on Windows (ignoring HOME), so tests
 // that isolate only HOME still read and write the real user profile.

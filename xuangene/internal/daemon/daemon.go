@@ -164,8 +164,8 @@ func taskScopedAuthToken(task Task) (string, error) {
 func taskXuangeneEnvironment(task Task, agentName, token, configRoot, workspacesRoot, serverURL string, healthPort, slot int, tempDir string) map[string]string {
 	return map[string]string{
 		"XUANGENE_TOKEN":        token,
-		cli.TaskConfigRootEnv:  configRoot,
-		TaskWorkspacesRootEnv:  workspacesRoot,
+		cli.TaskConfigRootEnv:   configRoot,
+		TaskWorkspacesRootEnv:   workspacesRoot,
 		"XUANGENE_SERVER_URL":   serverURL,
 		"XUANGENE_DAEMON_PORT":  strconv.Itoa(healthPort),
 		"XUANGENE_WORKSPACE_ID": task.WorkspaceID,
@@ -173,9 +173,9 @@ func taskXuangeneEnvironment(task Task, agentName, token, configRoot, workspaces
 		"XUANGENE_AGENT_ID":     task.AgentID,
 		"XUANGENE_TASK_ID":      task.ID,
 		"XUANGENE_TASK_SLOT":    strconv.Itoa(slot),
-		"TMPDIR":               tempDir,
-		"TMP":                  tempDir,
-		"TEMP":                 tempDir,
+		"TMPDIR":                tempDir,
+		"TMP":                   tempDir,
+		"TEMP":                  tempDir,
 	}
 }
 
@@ -386,7 +386,7 @@ type Daemon struct {
 	logger     *slog.Logger
 
 	// === KF-BEGIN (fa568f9a-8100-4027-9cd6-0b33ff586963) ===
-	mu           sync.RWMutex
+	mu sync.RWMutex
 	// === KF-END (1acd208c-c4d8-43d0-bf57-8a9e994574e1) ===
 	workspaces   map[string]*workspaceState
 	runtimeIndex map[string]Runtime // runtimeID -> Runtime for provider lookups
@@ -3342,6 +3342,7 @@ func (d *Daemon) finishTaskRepos(workspaceID, taskID, branchName string, taskLog
 	d.clearTaskRepoRefs(workspaceID, taskID)
 	return branchName
 }
+
 // === KF-END (788d628d-9750-4442-aeca-44a2dd041a8b) ===
 
 // waitBackgroundSyncs blocks until every background sync started by
@@ -4446,11 +4447,11 @@ func (d *Daemon) handleHeartbeatActions(ctx context.Context, runtimeID string, r
 			go d.handleLocalSkillImport(ctx, *rt, *resp.PendingLocalSkillImport)
 		}
 	}
-		// === KF-BEGIN (55e5f6a7-8b9c-0123-efab-23456789abcd) ===
-		if resp.PendingShellTask != nil {
-			go d.handleShellTask(ctx, resp.PendingShellTask.ID)
-		}
-		// === KF-END (66f6a7b8-9c0d-1234-fabc-3456789abcde) ===
+	// === KF-BEGIN (55e5f6a7-8b9c-0123-efab-23456789abcd) ===
+	if resp.PendingShellTask != nil {
+		go d.handleShellTask(ctx, resp.PendingShellTask.ID)
+	}
+	// === KF-END (66f6a7b8-9c0d-1234-fabc-3456789abcde) ===
 }
 
 // === KF-BEGIN (77g7h8i9-0d1e-2345-gbcd-456789abcdef) ===
@@ -7748,17 +7749,17 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		// withheld (rollout missing) and PriorSessionID is an older fallback (or
 		// absent). Seed the brief's continuity disclosure from it; the local
 		// resume gates below only ever OR it to true, so the signal is monotonic.
-		PriorSessionResumeUnavailable:    task.PriorSessionResumeUnavailable,
-		AgentID:                          task.AgentID,
-		AgentName:                        agentName,
-		AgentInstructions:                instructions,
-		AgentSkills:                      convertSkillsForEnv(skills),
-		DisabledRuntimeSkills:            convertDisabledRuntimeSkillsForEnv(task.Agent, task.RuntimeID, provider),
-		Repos:                            convertReposForEnv(task.Repos),
-		ProjectID:                        task.ProjectID,
-		ProjectTitle:                     task.ProjectTitle,
-		ProjectDescription:               task.ProjectDescription,
-		ProjectResources:                 convertProjectResourcesForEnv(task.ProjectResources),
+		PriorSessionResumeUnavailable: task.PriorSessionResumeUnavailable,
+		AgentID:                       task.AgentID,
+		AgentName:                     agentName,
+		AgentInstructions:             instructions,
+		AgentSkills:                   convertSkillsForEnv(skills),
+		DisabledRuntimeSkills:         convertDisabledRuntimeSkillsForEnv(task.Agent, task.RuntimeID, provider),
+		Repos:                         convertReposForEnv(task.Repos),
+		ProjectID:                     task.ProjectID,
+		ProjectTitle:                  task.ProjectTitle,
+		ProjectDescription:            task.ProjectDescription,
+		ProjectResources:              convertProjectResourcesForEnv(task.ProjectResources),
 		// === KF-BEGIN (1f2a3b4c-5d6e-4f7a-8b9c-0d1e2f3a4b5c) ===
 		GitGuide:           task.GitGuide,
 		LocalDirectoryMode: task.LocalDirectoryMode,

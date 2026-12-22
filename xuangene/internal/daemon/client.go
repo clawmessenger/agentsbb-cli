@@ -1333,6 +1333,7 @@ func (c *Client) DownloadShellTaskAttachment(ctx context.Context, attachmentID s
 	}
 	return io.ReadAll(resp.Body)
 }
+
 // === KF-END (22b2c3d4-5e6f-7890-bcde-f0123456789a) ===
 
 func (c *Client) getJSON(ctx context.Context, path string, respBody any) error {

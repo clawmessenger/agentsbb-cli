@@ -288,6 +288,7 @@ func OwnProcessTree(cmd *exec.Cmd, logger *slog.Logger) error {
 func ReleaseOwnedProcessTree(cmd *exec.Cmd) {
 	releaseProcessGroup(cmd)
 }
+
 // === KF-END (kf-owned-tree-export) ===
 
 // waitProcessGroupGone reports whether every process in the owned tree is gone,

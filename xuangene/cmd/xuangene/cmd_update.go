@@ -21,6 +21,7 @@ var fetchLatestRelease = cli.FetchLatestRelease
 // Indirect over the downloader so `--check` tests can prove the read-only path
 // never reaches it.
 var updateViaDownload = cli.UpdateViaDownloadWithTimeout
+
 // === KF-END (4a5b6c7d-8e9f-4a01-9b23-c4d5e6f7a8b9) ===
 
 var updateCmd = &cobra.Command{

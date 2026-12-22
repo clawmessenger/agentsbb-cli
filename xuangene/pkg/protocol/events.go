@@ -143,12 +143,12 @@ const (
 	EventSquadDeleted = "squad:deleted"
 
 	// Daemon events
-	EventDaemonHeartbeat              = "daemon:heartbeat"
-	EventDaemonHeartbeatAck           = "daemon:heartbeat_ack"
-	EventDaemonRegister               = "daemon:register"
-	EventDaemonTaskAvailable          = "daemon:task_available"
+	EventDaemonHeartbeat     = "daemon:heartbeat"
+	EventDaemonHeartbeatAck  = "daemon:heartbeat_ack"
+	EventDaemonRegister      = "daemon:register"
+	EventDaemonTaskAvailable = "daemon:task_available"
 	// === KF-BEGIN (5329ec06-5297-431f-85d4-ff4c1a58c22a) ===
-	EventDaemonShellTaskAvailable     = "daemon:shell_task_available"
+	EventDaemonShellTaskAvailable = "daemon:shell_task_available"
 	// === KF-END (46589038-f8da-496e-8e41-3e7632819c23) ===
 	EventDaemonRuntimeProfilesChanged = "daemon:runtime_profiles_changed"
 	EventDaemonWorkspacesChanged      = "daemon:workspaces_changed"

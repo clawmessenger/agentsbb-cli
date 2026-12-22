@@ -10,7 +10,9 @@ import (
 const OfficialReleaseAPIBase = "https://api.github.com/repos/xuangene/xuangene/releases"
 
 // kfReleaseBaseDefault is baked at build time by kf_package_cli.ps1 via
-//   -X github.com/xuangene/xuangene/server/internal/cli.kfReleaseBaseDefault=<url>
+//
+//	-X github.com/xuangene/xuangene/server/internal/cli.kfReleaseBaseDefault=<url>
+//
 // when -ReleaseBase is given. Zero value means the build was not baked with a
 // self-hosted channel (official-style build).
 var kfReleaseBaseDefault string
@@ -18,9 +20,9 @@ var kfReleaseBaseDefault string
 // KFReleaseAPIBase returns the base URL for CLI release metadata lookups with
 // the following priority:
 //
-//   1. XUANGENE_KF_RELEASE_API_BASE env var  → highest priority, overrides everything
-//   2. Build-time baked default               → from -ReleaseBase ldflags
-//   3. Neither set                            → "" (official GitHub behaviour)
+//  1. XUANGENE_KF_RELEASE_API_BASE env var  → highest priority, overrides everything
+//  2. Build-time baked default               → from -ReleaseBase ldflags
+//  3. Neither set                            → "" (official GitHub behaviour)
 //
 // Callers treat "" as "use the official GitHub API" so an unconfigured
 // deployment behaves exactly like upstream.

@@ -240,7 +240,7 @@ func TestKfOpencodeBackendV2RejectsMCPEnvInjection(t *testing.T) {
 		t.Fatalf("new opencode backend: %v", err)
 	}
 	_, err = backend.Execute(context.Background(), "prompt", ExecOptions{
-		Timeout: 30 * time.Second,
+		Timeout:   30 * time.Second,
 		McpConfig: json.RawMessage(`{"mcpServers":{"x":{"type":"remote","url":"http://localhost:1"}}}`),
 	})
 	if !errors.Is(err, ErrOpenCodeV2MCPUnsupported) {

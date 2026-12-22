@@ -23,9 +23,9 @@ type KfDisabledUserStore struct {
 	pool *pgxpool.Pool
 	ttl  time.Duration
 
-	mu      sync.RWMutex
-	byID    map[string]struct{}
-	byEmail map[string]struct{}
+	mu       sync.RWMutex
+	byID     map[string]struct{}
+	byEmail  map[string]struct{}
 	loadedAt time.Time
 
 	loads atomic.Int64 // 测试观测：快照加载次数（硬约束2 断言用）

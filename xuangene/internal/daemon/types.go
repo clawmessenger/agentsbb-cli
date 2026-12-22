@@ -37,9 +37,9 @@ type Runtime struct {
 
 // RepoData holds repository information from the workspace.
 type RepoData struct {
-	URL               string `json:"url"`
-	Description       string `json:"description,omitempty"`
-	Ref               string `json:"ref,omitempty"`
+	URL         string `json:"url"`
+	Description string `json:"description,omitempty"`
+	Ref         string `json:"ref,omitempty"`
 	// === KF-BEGIN (4ff30059-2ca1-4527-9508-f64773b7213f)===
 	CollaborationMode string `json:"collaboration_mode,omitempty"`
 	TrunkBranch       string `json:"trunk_branch,omitempty"`
@@ -168,7 +168,7 @@ type Task struct {
 	// 旧 server 不发送，omitempty 保持向后兼容；0=无数据（同首轮）。
 	KfDispatchRound int `json:"kf_dispatch_round,omitempty"`
 	// === KF-END (e5f6a7b8-0014-4f5e-8a7b-6c5d4e3f2a1b) ===
-	HandoffNote                   string                 `json:"handoff_note,omitempty"`                     // legacy assignment handoff instruction; rendered only in the per-turn prompt
+	HandoffNote string `json:"handoff_note,omitempty"` // legacy assignment handoff instruction; rendered only in the per-turn prompt
 
 	SquadID               string `json:"squad_id,omitempty"`                // when the picker was a squad, the squad's UUID; Agent is still the resolved leader
 	SquadName             string `json:"squad_name,omitempty"`              // display name for the picker squad, used in prompt text

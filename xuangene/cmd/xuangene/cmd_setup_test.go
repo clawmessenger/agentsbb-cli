@@ -119,6 +119,7 @@ func TestPersistSelfHostConfigIfReachableKeepsLocalPreferences(t *testing.T) {
 		t.Fatalf("connection not updated: %+v", got)
 	}
 }
+
 // === KF-END (7a2b3c4d-8e9f-4a01-b2c3-d4e5f6071829) ===
 
 func TestDispatchDaemonAfterSetup(t *testing.T) {

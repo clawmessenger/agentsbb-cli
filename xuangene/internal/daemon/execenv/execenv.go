@@ -183,7 +183,7 @@ type TaskContextForEnv struct {
 	// neither configured and on servers that predate kf-memory-v1.
 	ProjectMemory []string
 	// === KF-END (e8f9a0b1-0e1f-4398-8e1b-fc7283940516) ===
-	ChatSessionID                 string                  // non-empty for chat tasks
+	ChatSessionID string // non-empty for chat tasks
 	// ChatChannelType is the IM platform behind a chat session ("slack",
 	// "feishu", "wecom"); empty for a web/mobile chat. It names the surface in
 	// the brief's copy; what that surface can DELIVER is the separate field

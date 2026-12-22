@@ -382,11 +382,11 @@ func TestKfWorkflowValidation_UsageErrors(t *testing.T) {
 
 func TestKfWorkflowServerErrorMapping(t *testing.T) {
 	cases := []struct {
-		name       string
-		status     int
-		respBody   string
-		wantCode   string
-		wantExit   int
+		name     string
+		status   int
+		respBody string
+		wantCode string
+		wantExit int
 	}{
 		{"conflict", http.StatusConflict, `{"code":"conflict","error":"run terminal"}`, "conflict", 3},
 		{"not found", http.StatusNotFound, `{"code":"not-found","error":"gone"}`, "not-found", 6},

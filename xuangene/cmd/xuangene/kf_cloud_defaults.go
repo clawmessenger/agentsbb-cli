@@ -31,10 +31,10 @@ var (
 // cloudDefaults returns the default server/app URLs for `xuangene setup`.
 // Resolution order:
 //
-//   1. If the CLI was built with a KF release base (-ReleaseBase), fetch
-//      /api/kf/cli/config from that server so each deployment can set its own
-//      URLs without rebuilding the binary.
-//   2. Otherwise fall back to the build-time embedded kf_cloud_defaults.json.
+//  1. If the CLI was built with a KF release base (-ReleaseBase), fetch
+//     /api/kf/cli/config from that server so each deployment can set its own
+//     URLs without rebuilding the binary.
+//  2. Otherwise fall back to the build-time embedded kf_cloud_defaults.json.
 //
 // The network lookup uses a short timeout and never fails hard: if the server
 // is unreachable or returns an invalid payload, the embedded JSON is used.
@@ -80,4 +80,3 @@ func fetchCloudDefaultsFrom(releaseBase string) (string, string, bool) {
 	}
 	return payload.ServerURL, payload.AppURL, true
 }
-

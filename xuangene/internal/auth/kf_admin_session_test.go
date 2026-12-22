@@ -57,10 +57,10 @@ func TestKfAdminIssueAndParseRoundTrip(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret-for-kf-admin")
 
 	claims := KfAdminClaims{
-		Sub:       "11111111-1111-1111-1111-111111111111",
-		Email:     "admin@test.com",
-		PwdEpoch:  time.Now().Unix(),
-		Exp:       time.Now().Add(KfAdminTokenTTL).Unix(),
+		Sub:      "11111111-1111-1111-1111-111111111111",
+		Email:    "admin@test.com",
+		PwdEpoch: time.Now().Unix(),
+		Exp:      time.Now().Add(KfAdminTokenTTL).Unix(),
 	}
 	token, err := KfAdminIssueJWT(claims)
 	if err != nil {
