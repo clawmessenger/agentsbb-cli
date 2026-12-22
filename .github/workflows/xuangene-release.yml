@@ -1,0 +1,59 @@
+name: xuangene release
+
+# 同一 tag `agentsbb-vX.Y.Z` 同时触发 agentsbb-release.yml 与 xuangene-release.yml；
+# 本 workflow 只产 xuangene-cli 归档 artifact，不写 GitHub Release，资产名与
+# agentsbb 的 agentsbb-*/SHA256SUMS 不冲突。
+on:
+  push:
+    tags:
+      - "agentsbb-v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xuangene-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: xuangene/go.mod
+          cache-dependency-path: xuangene/go.sum
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^agentsbb-v(\d+\.\d+\.\d+)$') {
+            throw "tag '$tag' is not agentsbb-v<major>.<minor>.<patch>"
+          }
+          $ver = "v$($Matches[1])"
+          "value=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          Write-Host "xuangene version: $ver (tag $tag)"
+      - name: Test
+        working-directory: xuangene
+        run: go test ./...
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "kf-cli-release"
+          Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          & .\xuangene\scripts\kf_package_cli.ps1 `
+            -Version "${{ steps.version.outputs.value }}" `
+            -ReleaseBase "https://releases.example.invalid/api/kf/cli/releases" `
+            -ReleasesDir $out -Publish
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xuangene-cli-${{ steps.version.outputs.value }}
+          path: ${{ runner.temp }}/kf-cli-release
+          if-no-files-found: error
