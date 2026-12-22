@@ -41,7 +41,7 @@ const CUSTOM_MESSAGE_TYPES: ReadonlyArray<readonly [string, boolean, boolean]> =
   ["file_message", true, true],
 ];
 
-const CUSTOM_TYPE_NAME_MAX_CHARS = 64;
+const CUSTOM_TYPE_NAME_MAX_CHARS = 32;
 
 // Hub clients (agentsbb-rc-hub / xuangene) may pass an explicit custom type
 // list; omitted keeps the legacy 9 types exactly as before.
@@ -56,7 +56,10 @@ function resolveCustomTypes(value: unknown): ReadonlyArray<readonly [string, boo
     }
     const [name, persisted, counted] = entry as [unknown, unknown, unknown];
     if (typeof name !== "string" || !name || name.length > CUSTOM_TYPE_NAME_MAX_CHARS) {
-      throw new Error("connect customTypes name must be a non-empty string up to 64 chars");
+      throw new Error("connect customTypes name must be a non-empty string up to 32 chars");
+    }
+    if (name.toUpperCase().startsWith("RC:")) {
+      throw new Error("connect customTypes name must not start with RC:");
     }
     if (typeof persisted !== "boolean" || typeof counted !== "boolean") {
       throw new Error("connect customTypes persisted/counted must be booleans");
