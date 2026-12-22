@@ -41,6 +41,33 @@ const CUSTOM_MESSAGE_TYPES: ReadonlyArray<readonly [string, boolean, boolean]> =
   ["file_message", true, true],
 ];
 
+const CUSTOM_TYPE_NAME_MAX_CHARS = 64;
+
+// Hub clients (agentsbb-rc-hub / xuangene) may pass an explicit custom type
+// list; omitted keeps the legacy 9 types exactly as before.
+function resolveCustomTypes(value: unknown): ReadonlyArray<readonly [string, boolean, boolean]> {
+  if (value === undefined) return CUSTOM_MESSAGE_TYPES;
+  if (!Array.isArray(value)) throw new Error("connect customTypes must be an array");
+  const seen = new Set<string>();
+  const types: Array<readonly [string, boolean, boolean]> = [];
+  for (const entry of value) {
+    if (!Array.isArray(entry) || entry.length !== 3) {
+      throw new Error("connect customTypes entries must be [name, persisted, counted]");
+    }
+    const [name, persisted, counted] = entry as [unknown, unknown, unknown];
+    if (typeof name !== "string" || !name || name.length > CUSTOM_TYPE_NAME_MAX_CHARS) {
+      throw new Error("connect customTypes name must be a non-empty string up to 64 chars");
+    }
+    if (typeof persisted !== "boolean" || typeof counted !== "boolean") {
+      throw new Error("connect customTypes persisted/counted must be booleans");
+    }
+    if (seen.has(name)) continue;
+    seen.add(name);
+    types.push([name, persisted, counted]);
+  }
+  return types;
+}
+
 type SendFailureAction = "rejoin" | "retry" | "fail";
 
 function isChatroomMembershipError(code: number): boolean {
@@ -153,6 +180,7 @@ async function connect(params: Record<string, unknown>): Promise<Record<string, 
   const appKey = typeof params.appKey === "string" ? params.appKey.trim() : "";
   const token = typeof params.token === "string" ? params.token.trim() : "";
   if (!appKey || !token) throw new Error("connect requires appKey and token");
+  const customTypes = resolveCustomTypes(params.customTypes);
   connectCredentials = { appKey, token };
   explicitDisconnect = false;
   reconnectAttempt = 0;
@@ -163,7 +191,8 @@ async function connect(params: Record<string, unknown>): Promise<Record<string, 
   const imlib = await loadImlib();
   imlib.init({ appkey: appKey });
   joinedChatrooms.clear();
-  for (const [name, persisted, counted] of CUSTOM_MESSAGE_TYPES) {
+  customMessages.clear();
+  for (const [name, persisted, counted] of customTypes) {
     customMessages.set(name, imlib.registerMessageType<Record<string, unknown>>(name, persisted, counted));
   }
   if (!listenerAttached) {
