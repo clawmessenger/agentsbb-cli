@@ -924,6 +924,12 @@ func TestHubUpdateTokenSemantics(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("send updateToken B: %v", err)
 	}
+	// Wait until the hub has accepted B and its connect is in flight, so C
+	// deterministically arrives after B (separate connections race otherwise).
+	tbWaitFor(t, "connect B started", func() bool {
+		calls := fb.connectCalls()
+		return len(calls) >= 3 && calls[len(calls)-1].Token == "rc-token-B"
+	})
 	if err := c2.send(map[string]any{"id": 2, "method": MethodUpdateToken, "params": map[string]any{
 		"appKey": "test-appkey", "userId": "u_1001", "token": "rc-token-C",
 	}}); err != nil {
