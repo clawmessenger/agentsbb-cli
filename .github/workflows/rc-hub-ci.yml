@@ -56,3 +56,25 @@ jobs:
         if: matrix.name == 'ubuntu'
         run: |
           test -z "$(gofmt -l ./internal/devicecli/rchub)"
+
+  sidecar:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    name: sidecar bridge (${{ matrix.os }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build bridge SEA
+        run: pnpm --filter @quukk/agentsbb-sidecar build:bridge
