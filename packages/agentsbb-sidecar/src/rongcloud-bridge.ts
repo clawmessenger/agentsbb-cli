@@ -241,7 +241,13 @@ async function connect(params: Record<string, unknown>): Promise<Record<string, 
   return { selfUserId: selfUserId || "" };
 }
 
+// When the hub manages the sidecar lifecycle (AGENTSBB_BRIDGE_MANAGED=1),
+// the sidecar reports disconnects as events and never schedules its own
+// reconnect; the hub/supervisor owns backoff and re-connect.
+const MANAGED_BY_HUB = process.env.AGENTSBB_BRIDGE_MANAGED === "1";
+
 function scheduleReconnect(reason: string): void {
+  if (MANAGED_BY_HUB) return;
   if (!connectCredentials || explicitDisconnect || reconnectTimer) return;
   const attempt = reconnectAttempt++;
   const delay = Math.min(30000, 1000 * 2 ** Math.min(attempt, 5)) + Math.floor(Math.random() * 500);

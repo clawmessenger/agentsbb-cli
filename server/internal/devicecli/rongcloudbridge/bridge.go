@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -46,6 +47,9 @@ type Event struct {
 	State      string
 	SelfUserID string
 	Version    string
+	Code       int
+	HasCode    bool
+	Message    string
 }
 
 type rpcRequest struct {
@@ -82,6 +86,11 @@ type Options struct {
 	Args []string
 	// Stderr is where sidecar logs are forwarded. Nil drops them.
 	Stderr io.Writer
+	// SysProcAttr optionally customizes child process creation (process group,
+	// job object, detached/no-window). Nil uses the default Go attributes.
+	SysProcAttr *syscall.SysProcAttr
+	// Env adds extra environment variables (KEY=VALUE) to the child process.
+	Env []string
 }
 
 // Bridge is a running sidecar process.
@@ -112,6 +121,10 @@ func Start(ctx context.Context, opts Options) (*Bridge, error) {
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(runCtx, bin, opts.Args...)
+	cmd.SysProcAttr = opts.SysProcAttr
+	if len(opts.Env) > 0 {
+		cmd.Env = append(os.Environ(), opts.Env...)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -360,9 +373,15 @@ func (b *Bridge) readStdout(r io.Reader) {
 				State      string `json:"state"`
 				SelfUserID string `json:"selfUserId"`
 				Version    string `json:"version"`
+				Code       *int   `json:"code"`
+				Message    string `json:"message"`
 			}
 			_ = json.Unmarshal(ev.Data, &data)
-			event := Event{Event: ev.Event, State: data.State, SelfUserID: data.SelfUserID, Version: data.Version}
+			event := Event{Event: ev.Event, State: data.State, SelfUserID: data.SelfUserID, Version: data.Version, Message: data.Message}
+			if data.Code != nil {
+				event.Code = *data.Code
+				event.HasCode = true
+			}
 			if ev.Event == "ready" {
 				b.readyOnce.Do(func() { close(b.ready) })
 			}
@@ -390,6 +409,14 @@ func (b *Bridge) wait() {
 
 // Done is closed when the sidecar process exits.
 func (b *Bridge) Done() <-chan struct{} { return b.done }
+
+// PID returns the sidecar process id, or 0 if it has not started.
+func (b *Bridge) PID() int {
+	if b.cmd == nil || b.cmd.Process == nil {
+		return 0
+	}
+	return b.cmd.Process.Pid
+}
 
 // Messages receives inbound RongCloud messages from the sidecar.
 func (b *Bridge) Messages() <-chan Message { return b.messages }
@@ -469,10 +496,20 @@ func (b *Bridge) Call(ctx context.Context, method string, params map[string]inte
 
 // Connect logs the sidecar into RongCloud and returns this node's RongCloud user id.
 func (b *Bridge) Connect(ctx context.Context, appKey, token string) (string, error) {
+	return b.ConnectWithCustomTypes(ctx, appKey, token, nil)
+}
+
+// ConnectWithCustomTypes is Connect with an optional customTypes list of
+// [name, persisted, counted] triples forwarded to the sidecar.
+func (b *Bridge) ConnectWithCustomTypes(ctx context.Context, appKey, token string, customTypes [][3]interface{}) (string, error) {
 	var out struct {
 		SelfUserID string `json:"selfUserId"`
 	}
-	err := b.Call(ctx, "connect", map[string]interface{}{"appKey": appKey, "token": token}, &out)
+	params := map[string]interface{}{"appKey": appKey, "token": token}
+	if len(customTypes) > 0 {
+		params["customTypes"] = customTypes
+	}
+	err := b.Call(ctx, "connect", params, &out)
 	if err == nil {
 		b.mu.Lock()
 		b.selfUserID = out.SelfUserID
