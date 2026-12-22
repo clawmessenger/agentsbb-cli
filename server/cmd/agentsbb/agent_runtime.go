@@ -160,10 +160,12 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 	logf := func(format string, args ...interface{}) {
 		fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
 	}
-	persistUnifiedAccount(*creds, logf)
 	hubEnabled, hubWarn := rcHubSwitchFromEnv()
 	if hubWarn != "" {
 		logf("rc-hub: %s", hubWarn)
+	}
+	if hubEnabled {
+		persistUnifiedAccount(*creds, logf)
 	}
 	bridge, selfUserID, err := openRuntimeBridge(appCtx, bridgeOpenConfig{
 		creds: *creds, api: api, version: version, bridgePath: bridgePath, hubPath: hubPath,

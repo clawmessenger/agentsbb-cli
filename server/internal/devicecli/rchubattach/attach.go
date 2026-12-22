@@ -481,12 +481,7 @@ func Connect(ctx context.Context, opts Options) (*Client, error) {
 	if err == nil {
 		return client, nil
 	}
-	switch DegradeReason(err) {
-	case ReasonProtocolMismatch, ReasonInvalidConfig:
-		return nil, err
-	}
-	var de *DegradeError
-	if errors.As(err, &de) && de.skipEnsure {
+	if shouldSkipEnsure(err) {
 		return nil, err
 	}
 	hubPath, herr := resolveHubPath(opts.HubPath)
@@ -512,7 +507,7 @@ func Connect(ctx context.Context, opts Options) (*Client, error) {
 		if c, aerr := Attach(ctx, opts); aerr == nil {
 			return c, nil
 		} else {
-			if r := DegradeReason(aerr); r == ReasonProtocolMismatch || r == ReasonInvalidConfig {
+			if shouldSkipEnsure(aerr) {
 				return nil, aerr
 			}
 			lastErr = aerr
@@ -526,6 +521,15 @@ func Connect(ctx context.Context, opts Options) (*Client, error) {
 		case <-time.After(EnsurePollInterval):
 		}
 	}
+}
+
+func shouldSkipEnsure(err error) bool {
+	switch DegradeReason(err) {
+	case ReasonProtocolMismatch, ReasonInvalidConfig:
+		return true
+	}
+	var de *DegradeError
+	return errors.As(err, &de) && de.skipEnsure
 }
 
 // serveArgs builds the detached serve command line. Credentials are passed

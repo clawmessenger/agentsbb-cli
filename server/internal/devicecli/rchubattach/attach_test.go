@@ -116,7 +116,7 @@ func (b *fakeHubBridge) sendCalls() []fakeSend {
 }
 
 const (
-	testAppKey     = "test-appkey"
+	testAppKey     = "attach-test-appkey"
 	testUserID     = "u_1001"
 	testHubToken   = "hub-token-1"
 	testAccountKey = "9faddc07c7df4573"
@@ -288,6 +288,81 @@ func TestHelloBusinessErrorsSkipEnsure(t *testing.T) {
 		if spawns != 0 {
 			t.Fatalf("code=%s spawned hub %d times, want 0", tc.code, spawns)
 		}
+	}
+}
+
+func startHelloErrorListener(t *testing.T, endpoint, code string) func() {
+	t.Helper()
+	ln, err := rchub.ListenHub(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c rchub.Conn) {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				if _, _, _, err := rchub.ReadFrameLine(br, rchub.FrameMaxBytes); err != nil {
+					return
+				}
+				_, _ = fmt.Fprintf(c, "{\"id\":1,\"error\":{\"code\":%q,\"message\":\"test\"}}\n", code)
+			}(conn)
+		}
+	}()
+	return func() { _ = ln.Close() }
+}
+
+func TestEnsurePollingShortCircuitsHelloError(t *testing.T) {
+	accountKey := rchub.AccountKey(testAppKey, testUserID)
+	dir := filepath.Join(t.TempDir(), accountKey)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.PrepareAccountDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.WriteHubToken(dir, testHubToken); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := rchub.ResolveEndpoint(dir, accountKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.WriteHubInfo(dir, rchub.HubInfo{
+		ProtocolVersion: rchub.ProtocolVersion, HubVersion: "2.0.0", PID: os.Getpid(),
+		Endpoint: endpoint, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), AccountKey: accountKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	spawns := 0
+	var stop func()
+	opts := testOptions(dir)
+	exe, _ := os.Executable()
+	opts.HubPath = exe
+	opts.BridgePath = exe
+	opts.spawnHub = func(string, []string) error {
+		spawns++
+		stop = startHelloErrorListener(t, endpoint, rchub.CodeRateLimited)
+		return nil
+	}
+	started := time.Now()
+	_, err = Connect(context.Background(), opts)
+	elapsed := time.Since(started)
+	if stop != nil {
+		stop()
+	}
+	if DegradeReason(err) != ReasonHubUnavailable {
+		t.Fatalf("reason=%q, want hub_unavailable (err=%v)", DegradeReason(err), err)
+	}
+	if spawns != 1 {
+		t.Fatalf("spawns=%d, want 1", spawns)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("polling did not short-circuit on hello error: took %s", elapsed)
 	}
 }
 

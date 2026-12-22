@@ -198,7 +198,7 @@ func (k *Keystore) Save(creds StoredCredentials) error {
 	// login call Save with a fresh struct that does not carry them.
 	if raw, rerr := os.ReadFile(k.Path); rerr == nil {
 		var existing StoredCredentials
-		if json.Unmarshal(raw, &existing) == nil {
+		if json.Unmarshal(raw, &existing) == nil && existing.NodeID == creds.NodeID {
 			if !creds.UnifiedAccount && existing.UnifiedAccount {
 				creds.UnifiedAccount = true
 			}
@@ -237,7 +237,11 @@ func (k *Keystore) MergeUnifiedAccount(unifiedAccount bool, rongCloudUser, appKe
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	raw["unifiedAccount"], _ = json.Marshal(unifiedAccount)
+	// Only elevate to unified mode; a stale/non-unified node must never
+	// downgrade an existing unified flag.
+	if unifiedAccount {
+		raw["unifiedAccount"], _ = json.Marshal(true)
+	}
 	if v := strings.TrimSpace(rongCloudUser); v != "" {
 		raw["rongCloudUser"], _ = json.Marshal(v)
 	}

@@ -100,6 +100,24 @@ func TestKeystoreMergeUnifiedAccountAndSavePreserves(t *testing.T) {
 	if !creds.UnifiedAccount || creds.RongCloudUser != "u_1001" || creds.AppKey != "app-key-1" || creds.Token != "tok-2" {
 		t.Fatalf("save dropped merged fields: %+v", creds)
 	}
+	// Non-unified merge must not downgrade an existing unified flag.
+	if err := ks.MergeUnifiedAccount(false, "u_old", ""); err != nil {
+		t.Fatalf("merge false: %v", err)
+	}
+	creds, _ = ks.Load()
+	if !creds.UnifiedAccount {
+		t.Fatalf("merge(false) downgraded unifiedAccount: %+v", creds)
+	}
+	// A new node (re-pair/register) does not inherit the old node's unified fields.
+	if err := ks.Save(StoredCredentials{
+		NodeID: "node-2", Token: "tok-3", ServerURL: "https://example.invalid",
+	}); err != nil {
+		t.Fatalf("save new node: %v", err)
+	}
+	creds, _ = ks.Load()
+	if creds.UnifiedAccount || creds.RongCloudUser != "" || creds.AppKey != "" {
+		t.Fatalf("new node inherited old unified fields: %+v", creds)
+	}
 }
 
 func TestKeystoreMergeUnifiedAccountCorruptNotOverwritten(t *testing.T) {

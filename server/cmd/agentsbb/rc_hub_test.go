@@ -296,6 +296,15 @@ func TestRCHubAttachAlreadyConnectedAndAuthFailedTwice(t *testing.T) {
 	}
 	accountKey := rchub.AccountKey(creds.AppKey, creds.RongCloudUser)
 	dir := rchub.AccountDir(hubRoot, accountKey)
+	home := t.TempDir()
+	t.Setenv("AGENTSBB_HOME", home)
+	ks := &state.Keystore{Path: filepath.Join(home, "credentials.json")}
+	if err := ks.Save(state.StoredCredentials{
+		NodeID: "u_1001", Token: "good-token", ServerURL: "http://127.0.0.1:1",
+		UnifiedAccount: true, RongCloudUser: "u_1001",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -379,6 +388,9 @@ func TestRCHubAttachAlreadyConnectedAndAuthFailedTwice(t *testing.T) {
 	if self != "u_1001" {
 		t.Fatalf("selfUserID=%q, want u_1001", self)
 	}
+	if stored, err := ks.Load(); err != nil || stored == nil || stored.AppKey != "test-appkey" {
+		t.Fatalf("Connect did not persist appKey: %+v, %v", stored, err)
+	}
 	// Let the hub's hello-triggered first bridge connect settle before counting.
 	settle := time.Now().Add(500 * time.Millisecond)
 	for bridge.connectCount() == 0 && time.Now().Before(settle) {
@@ -433,6 +445,168 @@ func TestRCHubAttachAlreadyConnectedAndAuthFailedTwice(t *testing.T) {
 	if st.ConnectionState != rchub.StateAuthFailed || st.DegradeReason != rchubattach.ReasonTokenRejected {
 		t.Fatalf("status after tokenRejected = %+v", st)
 	}
+
+	// Recovery 1: tokenRejected clears when the hub broadcasts connected.
+	bridge.events <- rchub.BridgeEvent{State: rchub.StateConnected, SelfUserID: "u_1001"}
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		if hb.tokenRejected.Load() {
+			if time.Now().After(deadline) {
+				t.Fatal("tokenRejected was not cleared on connected event")
+			}
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		if err := rawBridge.SendPrivate(ctx, "u_2002", "RC:TxtMsg", `{"content":"hi"}`); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("SendPrivate did not recover after connected event")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Recovery 2: one auth_failed (attemptedTokens set) -> disconnect -> reattach
+	// success -> the next auth_failed still gets its single updateToken retry.
+	countBefore := bridge.connectCount()
+	bridge.events <- rchub.BridgeEvent{State: rchub.StateAuthFailed, Reason: rchub.ReasonAuthFailed, Code: 20005, HasCode: true}
+	deadline = time.Now().Add(3 * time.Second)
+	for bridge.connectCount() <= countBefore {
+		if time.Now().After(deadline) {
+			t.Fatal("auth_failed retry did not run before disconnect")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	hb.mu.Lock()
+	oldClient := hb.client
+	hb.mu.Unlock()
+	if oldClient == nil {
+		t.Fatal("missing attached client before disconnect")
+	}
+	_ = oldClient.Close()
+	bridge.events <- rchub.BridgeEvent{State: rchub.StateConnected, SelfUserID: "u_1001"}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		hb.mu.Lock()
+		current := hb.client
+		reconnecting := hb.reconnecting
+		hb.mu.Unlock()
+		if current != nil && current != oldClient && !reconnecting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("hubBridge did not reattach after client disconnect")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	countBefore = bridge.connectCount()
+	bridge.events <- rchub.BridgeEvent{State: rchub.StateAuthFailed, Reason: rchub.ReasonAuthFailed, Code: 20005, HasCode: true}
+	deadline = time.Now().Add(3 * time.Second)
+	for bridge.connectCount() <= countBefore {
+		if hb.tokenRejected.Load() {
+			t.Fatal("post-reattach auth_failed went straight to tokenRejected")
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("post-reattach auth_failed did not trigger updateToken retry")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if hb.tokenRejected.Load() {
+		t.Fatal("tokenRejected set on first post-reattach auth_failed")
+	}
+}
+
+func TestRCHubWaitConnectedSkipsStaleAuthFailed(t *testing.T) {
+	hubRoot := t.TempDir()
+	t.Setenv("RC_HUB_DIR", hubRoot)
+	t.Setenv("AGENTSBB_HOME", t.TempDir())
+	t.Setenv(rchubattach.EnvSwitch, "1")
+	creds := state.StoredCredentials{
+		NodeID: "u_1001", RongCloudUser: "u_1001", UnifiedAccount: true,
+		AppKey: "test-appkey", Token: "good-token", ServerURL: "http://127.0.0.1:1",
+	}
+	accountKey := rchub.AccountKey(creds.AppKey, creds.RongCloudUser)
+	dir := rchub.AccountDir(hubRoot, accountKey)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.PrepareAccountDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.WriteHubToken(dir, "hub-token"); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := rchub.ResolveEndpoint(dir, accountKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := rchub.ListenHub(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.WriteHubInfo(dir, rchub.HubInfo{
+		ProtocolVersion: rchub.ProtocolVersion, HubVersion: "2.0.0", PID: os.Getpid(),
+		Endpoint: endpoint, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), AccountKey: accountKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bridge := &stubRCHubBridge{events: make(chan rchub.BridgeEvent, 8), messages: make(chan rchub.BridgeMessage, 8)}
+	hub := rchub.New(rchub.Config{
+		AccountKey: accountKey, HubToken: "hub-token", HubVersion: "2.0.0", Endpoint: endpoint,
+		Executable: "test", PID: os.Getpid(), UserID: creds.RongCloudUser, StartedAt: time.Now(),
+	}, bridge)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go hub.ServeConn(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		hub.Close()
+		_ = ln.Close()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	// Hub is already auth_failed before attach; hello queues a stale auth_failed snapshot.
+	bridge.events <- rchub.BridgeEvent{State: rchub.StateAuthFailed, Reason: rchub.ReasonAuthFailed, Code: 20005, HasCode: true}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		st, _ := probeRCHubStatus(ctx, &creds)
+		if st.ConnectionState == rchub.StateAuthFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("hub never reached auth_failed: %+v", st)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// After updateToken triggers a bridge reconnect, emit connected.
+	go func() {
+		waitUntil := time.Now().Add(4 * time.Second)
+		for bridge.connectCount() == 0 && time.Now().Before(waitUntil) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond)
+		bridge.events <- rchub.BridgeEvent{State: rchub.StateConnected, SelfUserID: "u_1001"}
+	}()
+	cfg := bridgeOpenConfig{
+		creds: creds, api: deviceapi.New("http://127.0.0.1:1"), version: "2.0.0",
+		bridgePath: "fake-bridge", stderr: io.Discard, hubEnabled: true, logf: t.Logf,
+	}
+	rawBridge, self, err := openRuntimeBridge(ctx, cfg)
+	if err != nil {
+		t.Fatalf("openRuntimeBridge after auth_failed recovery: %v", err)
+	}
+	defer func() { _ = rawBridge.Close() }()
+	if self != "u_1001" {
+		t.Fatalf("selfUserID=%q, want u_1001", self)
+	}
+	if _, ok := rawBridge.(*hubBridge); !ok {
+		t.Fatalf("bridge type = %T, want *hubBridge", rawBridge)
+	}
 }
 
 func TestProbeAppKeyFallbackCache(t *testing.T) {
@@ -443,8 +617,17 @@ func TestProbeAppKeyFallbackCache(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"appKey":"fetched-appkey"}`)
 	}))
 	defer srv.Close()
+	home := t.TempDir()
+	t.Setenv("AGENTSBB_HOME", home)
 	t.Setenv(rchubattach.EnvSwitch, "1")
 	t.Setenv("RC_HUB_DIR", t.TempDir())
+	ks := &state.Keystore{Path: filepath.Join(home, "credentials.json")}
+	if err := ks.Save(state.StoredCredentials{
+		NodeID: "node-1", Token: "tok", ServerURL: srv.URL,
+		UnifiedAccount: true, RongCloudUser: "u_1001",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	creds := &state.StoredCredentials{
 		ServerURL: srv.URL, UnifiedAccount: true, RongCloudUser: "u_1001", Token: "tok",
 	}
@@ -457,6 +640,21 @@ func TestProbeAppKeyFallbackCache(t *testing.T) {
 	}
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("GetConfig hits = %d, want 1 (cached)", got)
+	}
+	// The fetched appKey is persisted; a new process (no in-memory cache) uses it.
+	loaded, err := ks.Load()
+	if err != nil || loaded == nil || loaded.AppKey != "fetched-appkey" {
+		t.Fatalf("keystore after probe = %+v, %v", loaded, err)
+	}
+	rcHubAppKeyCache.Lock()
+	delete(rcHubAppKeyCache.entries, normalizeServer(srv.URL))
+	rcHubAppKeyCache.Unlock()
+	st, _ := probeRCHubStatus(ctx, loaded)
+	if st.DegradeReason != rchubattach.ReasonHubUnavailable {
+		t.Fatalf("offline probe with stored appKey = %+v", st)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("GetConfig hits after persisted appKey = %d, want 1", got)
 	}
 }
 
@@ -614,6 +812,7 @@ func TestRCHubAttachRealHubWithFakeBridge(t *testing.T) {
 	hubBin := buildRCHubBinary(t)
 	bridgeBin := buildFakeBridgeBinary(t)
 	hubRoot := t.TempDir()
+	t.Setenv("AGENTSBB_HOME", t.TempDir())
 	envFile := filepath.Join(t.TempDir(), "managed-env.txt")
 	logFile := filepath.Join(t.TempDir(), "bridge.log")
 	t.Setenv("RC_HUB_DIR", hubRoot)
@@ -673,6 +872,7 @@ func TestRCHubAuthFailedDegradesAndFallsBack(t *testing.T) {
 	hubBin := buildRCHubBinary(t)
 	bridgeBin := buildFakeBridgeBinary(t)
 	hubRoot := t.TempDir()
+	t.Setenv("AGENTSBB_HOME", t.TempDir())
 	logFile := filepath.Join(t.TempDir(), "bridge.log")
 	t.Setenv("RC_HUB_DIR", hubRoot)
 	t.Setenv(rchubattach.EnvSwitch, "1")
@@ -720,6 +920,7 @@ func TestRCHubAuthFailedDegradesAndFallsBack(t *testing.T) {
 func TestLegacyPathWhenSwitchDisabled(t *testing.T) {
 	bridgeBin := buildFakeBridgeBinary(t)
 	hubRoot := t.TempDir()
+	t.Setenv("AGENTSBB_HOME", t.TempDir())
 	envFile := filepath.Join(t.TempDir(), "managed-env.txt")
 	logFile := filepath.Join(t.TempDir(), "bridge.log")
 	t.Setenv("RC_HUB_DIR", hubRoot)

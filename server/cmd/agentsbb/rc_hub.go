@@ -246,8 +246,28 @@ func (h *hubBridge) Connect(ctx context.Context, appKey, token string) (string, 
 	h.token = token
 	h.selfUserID = established.SelfUserID()
 	h.mu.Unlock()
+	h.persistAppKey(appKey, userID)
 	h.startClient(established)
 	return established.SelfUserID(), nil
+}
+
+// resetAuthFailures clears per-session auth retry state once a connection is
+// truly connected (event, reattach or attach success).
+func (h *hubBridge) resetAuthFailures() {
+	h.mu.Lock()
+	h.attemptedTokens = make(map[string]bool)
+	h.mu.Unlock()
+	h.tokenRejected.Store(false)
+}
+
+// persistAppKey stores the resolved appKey best-effort (never logs appKey).
+func (h *hubBridge) persistAppKey(appKey, userID string) {
+	if strings.TrimSpace(appKey) == "" {
+		return
+	}
+	if err := state.DefaultKeystore().MergeUnifiedAccount(true, userID, appKey); err != nil {
+		h.logf("rc-hub: persist appKey to keystore failed: %v", err)
+	}
 }
 
 // waitConnected returns a client that reached connected, retrying once with
@@ -262,6 +282,7 @@ func (h *hubBridge) waitConnected(ctx context.Context, client *rchubattach.Clien
 		}
 	}
 	if ev.State == rchub.StateConnected {
+		h.resetAuthFailures()
 		return client, nil
 	}
 	if ev.State != rchub.StateAuthFailed {
@@ -277,23 +298,53 @@ func (h *hubBridge) waitConnected(ctx context.Context, client *rchubattach.Clien
 		return nil, &rchubattach.DegradeError{Reason: rchubattach.ReasonTokenRejected, Err: errors.New("auth_failed after same-token retry")}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	_, uerr := client.UpdateToken(callCtx, appKey, userID, token)
+	res, uerr := client.UpdateToken(callCtx, appKey, userID, token)
 	cancel()
 	if uerr != nil {
 		return nil, wrapUpdateTokenError(uerr)
 	}
-	ev2 := rchubattach.Event{State: client.State()}
-	if ev2.State != rchub.StateConnected && ev2.State != rchub.StateAuthFailed {
-		var err error
-		ev2, err = waitConnectionTerminal(ctx, client, 10*time.Second)
-		if err != nil {
-			return nil, &rchubattach.DegradeError{Reason: rchubattach.ReasonHubUnavailable, Err: err}
-		}
+	if res.ConnectionState == rchub.StateConnected {
+		h.resetAuthFailures()
+		return client, nil
+	}
+	ev2, err := waitAfterUpdateToken(ctx, client, 10*time.Second)
+	if err != nil {
+		return nil, &rchubattach.DegradeError{Reason: rchubattach.ReasonHubUnavailable, Err: err}
 	}
 	if ev2.State == rchub.StateConnected {
+		h.resetAuthFailures()
 		return client, nil
 	}
 	return nil, &rchubattach.DegradeError{Reason: rchubattach.ReasonTokenRejected, Err: fmt.Errorf("auth_failed after same-token retry (state=%s)", ev2.State)}
+}
+
+// waitAfterUpdateToken skips stale auth_failed snapshot events queued before
+// updateToken, waits until the state leaves auth_failed (connecting), then
+// returns the next connected/auth_failed terminal event.
+func waitAfterUpdateToken(ctx context.Context, client *rchubattach.Client, timeout time.Duration) (rchubattach.Event, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	leftAuthFailed := false
+	for {
+		select {
+		case ev := <-client.Events():
+			if ev.State == rchub.StateAuthFailed && !leftAuthFailed {
+				continue
+			}
+			if ev.State != rchub.StateAuthFailed {
+				leftAuthFailed = true
+			}
+			if ev.State == rchub.StateConnected || (ev.State == rchub.StateAuthFailed && leftAuthFailed) {
+				return ev, nil
+			}
+		case <-client.Done():
+			return rchubattach.Event{}, errors.New("rc-hub connection closed during attach")
+		case <-ctx.Done():
+			return rchubattach.Event{}, ctx.Err()
+		case <-timer.C:
+			return rchubattach.Event{}, errors.New("rc-hub connection did not become ready")
+		}
+	}
 }
 
 func wrapUpdateTokenError(err error) error {
@@ -373,9 +424,7 @@ func (h *hubBridge) handleConnectionEvent(client *rchubattach.Client, ev rchubat
 			h.selfUserID = ev.SelfUserID
 			h.mu.Unlock()
 		}
-		h.mu.Lock()
-		h.attemptedTokens = make(map[string]bool)
-		h.mu.Unlock()
+		h.resetAuthFailures()
 	case rchub.StateAuthFailed:
 		if h.tokenRejected.Load() {
 			return
@@ -474,6 +523,8 @@ func (h *hubBridge) reconnectLoop(appKey, userID, token string) {
 			h.selfUserID = client.SelfUserID()
 			h.reconnecting = false
 			h.mu.Unlock()
+			h.resetAuthFailures()
+			h.persistAppKey(appKey, userID)
 			h.logf("rc-hub: reattached after %d attempt(s)", attempt)
 			h.startClient(client)
 			return
@@ -687,6 +738,8 @@ func resolveProbeAppKey(ctx context.Context, creds *state.StoredCredentials) (st
 	rcHubAppKeyCache.Lock()
 	rcHubAppKeyCache.entries[key] = probeAppKeyEntry{value: value, expires: now.Add(rcHubAppKeyCacheTTL)}
 	rcHubAppKeyCache.Unlock()
+	// Best-effort persist so later offline probes use the stored appKey.
+	_ = state.DefaultKeystore().MergeUnifiedAccount(true, creds.RongCloudUser, value)
 	return value, nil
 }
 
