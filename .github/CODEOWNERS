@@ -1,12 +1,9 @@
-# CODEOWNERS — placeholder pending confirmed GitHub team/user handles.
-# TODO(owners): replace the commented entries below with real handles before merge;
-# do not merge guessed handles. Intended ownership from the P0 audit plan:
-#
-# /xuangene/                                  @<agentsbb-cli-team> @<xiaoding> @<multica-owner>
-# /.github/workflows/xuangene-ci.yml          @<agentsbb-cli-team> @<xiaoding> @<multica-owner>
-# /xuangene/scripts/                          @<agentsbb-cli-team> @<release-owner>
-# /server/                                    @<agentsbb-team>
-# /packages/agentsbb-sidecar/                 @<agentsbb-team>
-# /.github/workflows/agentsbb-release.yml     @<agentsbb-team>
-# /.github/CODEOWNERS                         @<agentsbb-cli-team> @<multica-owner>
-# /docs/engineering/                          @<agentsbb-cli-team> @<multica-owner>
+# CODEOWNERS — xuangene CLI / agentsbb_cli ownership
+/xuangene/                              @18739975808 @quukk
+/.github/workflows/xuangene-ci.yml      @18739975808 @quukk
+/xuangene/scripts/                      @18739975808 @quukk
+/server/                                @18739975808 @quukk
+/packages/agentsbb-sidecar/             @18739975808 @quukk
+/.github/workflows/agentsbb-release.yml @18739975808 @quukk
+/.github/CODEOWNERS                     @18739975808 @quukk
+/docs/engineering/                      @18739975808 @quukk

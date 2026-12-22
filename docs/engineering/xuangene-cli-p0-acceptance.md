@@ -145,9 +145,6 @@ PASS
 - `xuangene/README.md`、`xuangene/RELEASE.md`、`docs/engineering/agentsbb-cli-go-sidecar.md`（协作章节）已入库；文档不含本机绝对路径或私有凭据。
 - `xuangene/AGENTS.md` 未新增：根 `AGENTS.md` 被既有 `.gitignore` 忽略，xuangene 约定已写入 `xuangene/README.md`；根 `.gitignore` 的既有改动（`tmp/`、`AGENTS.md`）原样未提交，本次未改 `.gitignore`（`**/dist/`、`*.exe` 已覆盖构建产物）。
 - 卫生：`xuangene/dist/`、`*.exe`、`tmp/`、临时测试产物均未入库；索引 LF、工作区按 `core.autocrlf=true` 为 CRLF（新增/修改 Go 文件经 gofmt 校验）。
-- `.github/CODEOWNERS` 已建骨架，真实 GitHub team slug / 个人 handle 待确认，当前全部以 TODO 注释列出：
-  - `/xuangene/` 与 `/.github/workflows/xuangene-ci.yml`：agentsbb-cli team + 迁移负责人 + multica owner（过渡双 owner）。
-  - `/xuangene/scripts/`：agentsbb-cli team + release owner。
-  - `/server/`、`/packages/agentsbb-sidecar/`、`/.github/workflows/agentsbb-release.yml`：agentsbb team。
-  - `/.github/CODEOWNERS` 与 `/docs/engineering/`：双方。
-- 待办/待填项：CODEOWNERS 真实 handle；打 tag 前在 GitHub repo 配置变量 `XUANGENE_RELEASE_BASE`（真实 https release base，由发布 owner 配置）；PR #1 前两次 Linux CI 已暴露并修复的基线问题（`prompt_test` 锚点、opencode v1 参数顺序、cursor finish 时序门控）待最新一次复跑确认，关键包 `-race`、`pkg/agent` 节流全量、`go vet`/`gofmt`/`tidy` 完整结果待后续运行补齐。
+- `.github/CODEOWNERS` 已落地生效规则，全部条目 owner 均为 `@18739975808` 与 `@quukk`：
+  - `/xuangene/`、`/.github/workflows/xuangene-ci.yml`、`/xuangene/scripts/`、`/server/`、`/packages/agentsbb-sidecar/`、`/.github/workflows/agentsbb-release.yml`、`/.github/CODEOWNERS`、`/docs/engineering/`。
+- 待办/待填项：打 tag 前在 GitHub repo 配置变量 `XUANGENE_RELEASE_BASE`（真实 https release base，由发布 owner 配置）；PR #1 前两次 Linux CI 已暴露并修复的基线问题（`prompt_test` 锚点、opencode v1 参数顺序、cursor finish 时序门控）待最新一次复跑确认，关键包 `-race`、`pkg/agent` 节流全量、`go vet`/`gofmt`/`tidy` 完整结果待后续运行补齐。

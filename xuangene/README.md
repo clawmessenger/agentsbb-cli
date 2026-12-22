@@ -14,7 +14,7 @@ Go module；`legacycli` 与 `packages/agentsbb-sidecar` 仍由仓库原有结构
 - 共享边界契约（如 argv/JSON/env/golden）走文档说明 + 两端测试向量/checksum；
   不要只改一侧。
 - 根 `AGENTS.md` 当前被本机 `.gitignore` 忽略，本节与 README 即 xuangene 的约定出处。
-- CODEOWNERS 见 `.github/CODEOWNERS`（含待确认的 owner TODO 占位）。
+- CODEOWNERS 见 `.github/CODEOWNERS`（全部规则 owner 为 `@18739975808` 与 `@quukk`）。
 
 ## 目录结构
 
