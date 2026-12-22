@@ -184,6 +184,14 @@ func resolveBinary(explicit string) (string, error) {
 	return resolveBinaryWithEmbedded(explicit, embeddedBinary.Load())
 }
 
+// ResolveBinaryPath resolves the sidecar executable the same way Start does
+// (explicit > AGENTSBB_RONGCLOUD_BRIDGE > embedded > beside executable > PATH).
+// Callers that hand the path to another process (e.g. rc-hub serve) use this
+// so embedded builds pass the extracted executable.
+func ResolveBinaryPath(explicit string) (string, error) {
+	return resolveBinary(explicit)
+}
+
 func resolveBinaryWithEmbedded(explicit string, embedded *EmbeddedBinary) (string, error) {
 	if explicit != "" {
 		return explicit, nil

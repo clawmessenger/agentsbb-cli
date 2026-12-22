@@ -13,7 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 )
+
+var keystoreMu sync.Mutex
 
 const (
 	LegacyHomeDir = ".clawmessenger"
@@ -37,6 +41,9 @@ type StoredCredentials struct {
 	MachineID      string `json:"machineId,omitempty"`
 	UnifiedAccount bool   `json:"unifiedAccount,omitempty"`
 	AgentTargetID  string `json:"agentTargetId,omitempty"`
+	// RongCloudUser is the shared RongCloud user id in unified-account mode;
+	// rc-hub hello and accountKey (appKey + userId) need it up front.
+	RongCloudUser string `json:"rongCloudUser,omitempty"`
 }
 
 var legacyServerURLs = []string{
@@ -185,6 +192,24 @@ func (k *Keystore) Load() (*StoredCredentials, error) {
 }
 
 func (k *Keystore) Save(creds StoredCredentials) error {
+	keystoreMu.Lock()
+	defer keystoreMu.Unlock()
+	// Preserve unified-account fields written by the supervisor: register/pair/
+	// login call Save with a fresh struct that does not carry them.
+	if raw, rerr := os.ReadFile(k.Path); rerr == nil {
+		var existing StoredCredentials
+		if json.Unmarshal(raw, &existing) == nil && existing.NodeID == creds.NodeID {
+			if !creds.UnifiedAccount && existing.UnifiedAccount {
+				creds.UnifiedAccount = true
+			}
+			if creds.RongCloudUser == "" {
+				creds.RongCloudUser = existing.RongCloudUser
+			}
+			if creds.AppKey == "" {
+				creds.AppKey = existing.AppKey
+			}
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(k.Path), 0o755); err != nil {
 		return err
 	}
@@ -192,10 +217,79 @@ func (k *Keystore) Save(creds StoredCredentials) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(k.Path, append(data, '\n'), 0o600); err != nil {
+	return writeKeystoreAtomic(k.Path, append(data, '\n'))
+}
+
+// MergeUnifiedAccount atomically merges the unified-account fields into the
+// stored keystore without touching token/secret or other fields. A missing
+// file is a no-op; a corrupt file is never overwritten.
+func (k *Keystore) MergeUnifiedAccount(unifiedAccount bool, rongCloudUser, appKey string) error {
+	keystoreMu.Lock()
+	defer keystoreMu.Unlock()
+	data, err := os.ReadFile(k.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	_ = os.Chmod(k.Path, 0o600)
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	// Only elevate to unified mode; a stale/non-unified node must never
+	// downgrade an existing unified flag.
+	if unifiedAccount {
+		raw["unifiedAccount"], _ = json.Marshal(true)
+	}
+	if v := strings.TrimSpace(rongCloudUser); v != "" {
+		raw["rongCloudUser"], _ = json.Marshal(v)
+	}
+	if v := strings.TrimSpace(appKey); v != "" {
+		raw["appKey"], _ = json.Marshal(v)
+	}
+	out, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeKeystoreAtomic(k.Path, append(out, '\n'))
+}
+
+func writeKeystoreAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".credentials-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := func() { _ = os.Remove(tmp) }
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	// Windows rename can transiently fail while another process reads the file.
+	for i := 0; i < 5; i++ {
+		if err := os.Rename(tmp, path); err == nil {
+			return nil
+		} else if i == 4 {
+			cleanup()
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	return nil
 }
 

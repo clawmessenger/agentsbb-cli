@@ -19,14 +19,13 @@ import (
 	devartifacts "github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/artifacts"
 	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/modelcatalog"
 	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/permissions"
-	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/rongcloudbridge"
 	devruntime "github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/runtime"
 	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/state"
 	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/stores"
 )
 
 type bridgeLoopTransport struct {
-	bridge     *rongcloudbridge.Bridge
+	bridge     loopBridge
 	selfUserID string
 	inbound    chan devruntime.InboundIMMessage
 }
@@ -152,19 +151,7 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 	}
 
 	bridgePath, _ := cmd.Root().PersistentFlags().GetString("bridge-path")
-	bridge, err := rongcloudbridge.Start(context.Background(), rongcloudbridge.Options{
-		BinaryPath: bridgePath, Stderr: cmd.ErrOrStderr(),
-	})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = bridge.Close() }()
-	readyCtx, cancelReady := context.WithTimeout(context.Background(), 10*time.Second)
-	err = bridge.WaitReady(readyCtx)
-	cancelReady()
-	if err != nil {
-		return fmt.Errorf("rongcloud bridge did not become ready: %w", err)
-	}
+	hubPath, _ := cmd.Root().PersistentFlags().GetString("hub-path")
 
 	appCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -173,16 +160,21 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 	logf := func(format string, args ...interface{}) {
 		fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
 	}
-	if err := devruntime.ConnectTransport(appCtx, devruntime.ConnectTransportOptions{
-		Connector: bridge, API: api, Creds: *creds,
-		Logf: func(format string, args ...interface{}) { logf("supervisor: "+format, args...) },
-	}); err != nil {
+	hubEnabled, hubWarn := rcHubSwitchFromEnv()
+	if hubWarn != "" {
+		logf("rc-hub: %s", hubWarn)
+	}
+	if hubEnabled {
+		persistUnifiedAccount(*creds, logf)
+	}
+	bridge, selfUserID, err := openRuntimeBridge(appCtx, bridgeOpenConfig{
+		creds: *creds, api: api, version: version, bridgePath: bridgePath, hubPath: hubPath,
+		stderr: cmd.ErrOrStderr(), hubEnabled: hubEnabled, logf: logf,
+	})
+	if err != nil {
 		return err
 	}
-	selfUserID := bridge.SelfUserID()
-	if selfUserID == "" {
-		return errors.New("rongcloud connect returned empty self user id")
-	}
+	defer func() { _ = bridge.Close() }()
 	effectiveCwd := cwd
 	if configured := permissions.WorkDirFor(permissions.LoadSnapshot(permissions.LoadOptions{}), creds.NodeID, agentName); configured != "" {
 		effectiveCwd = configured

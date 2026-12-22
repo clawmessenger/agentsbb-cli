@@ -4,7 +4,11 @@ on:
   push:
     paths:
       - 'server/internal/devicecli/rchub/**'
+      - 'server/internal/devicecli/rchubattach/**'
       - 'server/internal/devicecli/rongcloudbridge/**'
+      - 'server/internal/devicecli/supervisor/**'
+      - 'server/internal/devicecli/state/**'
+      - 'server/cmd/agentsbb/**'
       - 'server/cmd/agentsbb-rc-hub/**'
       - 'packages/agentsbb-sidecar/**'
       - 'docs/engineering/rc-hub-protocol.md'
@@ -13,7 +17,11 @@ on:
   pull_request:
     paths:
       - 'server/internal/devicecli/rchub/**'
+      - 'server/internal/devicecli/rchubattach/**'
       - 'server/internal/devicecli/rongcloudbridge/**'
+      - 'server/internal/devicecli/supervisor/**'
+      - 'server/internal/devicecli/state/**'
+      - 'server/cmd/agentsbb/**'
       - 'server/cmd/agentsbb-rc-hub/**'
       - 'packages/agentsbb-sidecar/**'
       - 'docs/engineering/rc-hub-protocol.md'
@@ -46,16 +54,16 @@ jobs:
           cache-dependency-path: server/go.sum
       - name: Test protocol fixtures (-race)
         if: matrix.race == true
-        run: go test -count=1 -timeout 5m -race -v ./internal/devicecli/rchub ./internal/devicecli/rongcloudbridge ./cmd/agentsbb-rc-hub
+        run: go test -count=1 -timeout 8m -race -v ./internal/devicecli/rchub ./internal/devicecli/rchubattach ./internal/devicecli/rongcloudbridge ./internal/devicecli/supervisor ./internal/devicecli/state ./cmd/agentsbb ./cmd/agentsbb-rc-hub
       - name: Test protocol fixtures
         if: matrix.race == false
-        run: go test -count=1 -timeout 5m -v ./internal/devicecli/rchub ./internal/devicecli/rongcloudbridge ./cmd/agentsbb-rc-hub
+        run: go test -count=1 -timeout 8m -v ./internal/devicecli/rchub ./internal/devicecli/rchubattach ./internal/devicecli/rongcloudbridge ./internal/devicecli/supervisor ./internal/devicecli/state ./cmd/agentsbb ./cmd/agentsbb-rc-hub
       - name: go vet
-        run: go vet ./internal/devicecli/rchub ./internal/devicecli/rongcloudbridge ./cmd/agentsbb-rc-hub
+        run: go vet ./internal/devicecli/rchub ./internal/devicecli/rchubattach ./internal/devicecli/rongcloudbridge ./internal/devicecli/supervisor ./internal/devicecli/state ./cmd/agentsbb ./cmd/agentsbb-rc-hub
       - name: gofmt
         if: matrix.name == 'ubuntu'
         run: |
-          test -z "$(gofmt -l ./internal/devicecli/rchub ./internal/devicecli/rongcloudbridge ./cmd/agentsbb-rc-hub)"
+          test -z "$(gofmt -l ./internal/devicecli/rchub ./internal/devicecli/rchubattach ./internal/devicecli/rongcloudbridge ./internal/devicecli/supervisor ./internal/devicecli/state ./cmd/agentsbb ./cmd/agentsbb-rc-hub)"
 
   sidecar:
     strategy:
