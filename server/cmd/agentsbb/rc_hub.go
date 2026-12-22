@@ -583,6 +583,9 @@ func probeRCHubStatus(ctx context.Context, creds *state.StoredCredentials) (rcHu
 	st.HubVersion = info.HubVersion
 	st.ProtocolVersion = info.ProtocolVersion
 	st.ConnectionState = info.ConnectionState
+	if info.ConnectionState == rchub.StateAuthFailed {
+		st.DegradeReason = rchubattach.ReasonTokenRejected
+	}
 	return st, warning
 }
 

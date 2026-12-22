@@ -169,10 +169,11 @@ func TestProbeRCHubStatusWithInProcessHub(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	bridge := &stubRCHubBridge{events: make(chan rchub.BridgeEvent, 4), messages: make(chan rchub.BridgeMessage, 4)}
 	hub := rchub.New(rchub.Config{
 		AccountKey: accountKey, HubToken: "hub-token", HubVersion: "2.0.0", Endpoint: endpoint,
 		Executable: "test", PID: os.Getpid(), UserID: creds.RongCloudUser, StartedAt: time.Now(),
-	}, &stubRCHubBridge{events: make(chan rchub.BridgeEvent, 4), messages: make(chan rchub.BridgeMessage, 4)})
+	}, bridge)
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -210,6 +211,23 @@ func TestProbeRCHubStatusWithInProcessHub(t *testing.T) {
 	rcHub, ok := decoded["rc_hub"].(map[string]any)
 	if !ok || rcHub["attached"] != true || rcHub["pid"].(float64) != float64(os.Getpid()) || rcHub["degradeReason"] != "" {
 		t.Fatalf("rc_hub = %#v", decoded["rc_hub"])
+	}
+
+	// auth_failed with no other degrade reason maps to token_rejected (xuangene §1.6).
+	bridge.events <- rchub.BridgeEvent{State: rchub.StateAuthFailed, Reason: rchub.ReasonAuthFailed, Code: 20005, HasCode: true}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		st, warn = probeRCHubStatus(ctx, creds)
+		if st.ConnectionState == rchub.StateAuthFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("connectionState never became auth_failed: %+v", st)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if warn != "" || st.DegradeReason != rchubattach.ReasonTokenRejected || !st.Attached {
+		t.Fatalf("auth_failed status = %+v warn=%q", st, warn)
 	}
 }
 
