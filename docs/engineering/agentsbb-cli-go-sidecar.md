@@ -259,3 +259,21 @@
   连接失败时只重试同一个 token，不会去刷新 agent node 的 token 而换账号。
 - HTTP 通道（register/pair/heartbeat/control/文件上传）契约不变，仍用
   node_id + device credential 标识设备；路由元数据只走 IM 消息 body。
+
+## xuangene CLI ↔ agentsbb_cli 协作章节
+
+- `xuangene/` 是独立 Go module（module path `github.com/xuangene/xuangene/server`），
+  与 `server/` 各自独立 `go build`/`go test`；禁止跨 module import，`xuangene/internal/depguard`
+  用完整 module path 白名单把门禁纳入 `xuangene-ci.yml`。
+- `legacycli`、`packages/agentsbb-sidecar`、`server/` 在 P0 保持零改动；P0 不带
+  sidecar，不改归档单文件契约与 multica 的安装/自更新实现。
+- 共享边界的约定（消息长度 4000、shellguard 危险命令校验、ResumeUnsafeFailure、
+  SourceContextMaxAgent*、协议文案/命令树、task golden）通过“同测试向量/同 fixture +
+  checksum/两端断言”保持一致；改动任一侧需同步另一侧并更新 checksum。
+- 分支与 review：`xuangene/**` 与 `.github/workflows/xuangene-ci.yml` 过渡期双 owner
+  （agentsbb-cli team + 迁移负责人 + multica owner）；发布脚本 `xuangene/scripts/`
+  加 release owner；具体 GitHub handle 见 `.github/CODEOWNERS`（待确认占位）。
+- 统一版本/tag `agentsbb-vX.Y.Z` 与发布流程见 `xuangene/RELEASE.md`；CI 只产
+  xuangene-cli artifact，发布机执行 `-Publish`。
+- fixture/验收基线：10 个 task golden、4 份 team_protocol 文本、issue 字段 fixture
+  均在 `xuangene/cmd/xuangene/testdata/`，sha256 锁定；刷新流程见 `xuangene/README.md`。

@@ -1,0 +1,14 @@
+## 项目协作规范（开工前读取）
+
+开工前先执行下面这条命令，读取返回 JSON 里的 `project_collaboration_guidelines`（与协作 tab 的「记忆文件预览」是同一份文本）：
+
+```bash
+xuangene project collab get 1a2b3c4d-0003-4000-8000-000000000003 --workspace-id 1a2b3c4d-0006-4000-8000-000000000006 --output json
+```
+
+- 规范中涉及 `xuangene repo checkout` 的步骤不适用本任务：本任务在你自己的 clone 里就地工作，不要 checkout / 切分支 / 新建 worktree；提交与推送按规范执行，禁止 force push。
+- `project_collaboration_guidelines` 非空：按它执行；与任务指令冲突时，以任务指令为准，并把冲突点写进本轮汇报。
+- `project_collaboration_guidelines` 为空：本项目未配置协作规范，跳过本节继续任务。
+- 若返回里没有 `project_collaboration_guidelines`（旧版 CLI 没有该键）：跳过本节，并在本轮汇报里注明需要升级 CLI。
+- 若提示未知命令（旧版 CLI 没有本命令）：跳过本节，并在本轮汇报里注明需要升级 CLI。
+- 读取失败（网络、鉴权等）：不阻塞任务，继续执行并在本轮汇报里注明未读取到。

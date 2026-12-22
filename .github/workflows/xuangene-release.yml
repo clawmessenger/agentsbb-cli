@@ -1,0 +1,105 @@
+name: xuangene release
+
+# 同一 tag `agentsbb-vX.Y.Z` 同时触发 agentsbb-release.yml 与 xuangene-release.yml；
+# 本 workflow 只产 xuangene-cli 归档 artifact，不写 GitHub Release，资产名与
+# agentsbb 的 agentsbb-*/SHA256SUMS 不冲突。
+# 打 tag 前需在 GitHub repo 设置变量 XUANGENE_RELEASE_BASE（真实 https release base）；
+# 为空或非 https 时 package job 直接失败，不把任何占位/内网地址烘焙进产物。
+on:
+  push:
+    tags:
+      - "agentsbb-v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xuangene-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: xuangene
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: xuangene/go.mod
+          cache-dependency-path: xuangene/go.sum
+      - name: Test
+        run: go test -timeout 30m ./...
+
+  package:
+    needs: test
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: xuangene/go.mod
+          cache-dependency-path: xuangene/go.sum
+      - name: Resolve version and release base
+        id: version
+        env:
+          XUANGENE_RELEASE_BASE: ${{ vars.XUANGENE_RELEASE_BASE }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^agentsbb-v(\d+\.\d+\.\d+)$') {
+            throw "tag '$tag' is not agentsbb-v<major>.<minor>.<patch>"
+          }
+          $ver = "v$($Matches[1])"
+          $base = $env:XUANGENE_RELEASE_BASE
+          if ([string]::IsNullOrWhiteSpace($base)) {
+            throw "Repository variable XUANGENE_RELEASE_BASE is not set; configure the real https CLI release base before tagging."
+          }
+          $base = $base.Trim().TrimEnd('/')
+          if ($base -notmatch '^https://') {
+            throw "XUANGENE_RELEASE_BASE must be an https URL."
+          }
+          "value=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          "base=$base" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          Write-Host "xuangene version: $ver (tag $tag)"
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "kf-cli-release"
+          Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          & .\xuangene\scripts\kf_package_cli.ps1 `
+            -Version "${{ steps.version.outputs.value }}" `
+            -ReleaseBase "${{ steps.version.outputs.base }}" `
+            -ReleasesDir $out -Publish
+      - name: Smoke packaged version
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.value }}"
+          $verNum = $ver.TrimStart('v')
+          $zip = Join-Path $env:RUNNER_TEMP "kf-cli-release\$ver\xuangene-cli-$verNum-windows-amd64.zip"
+          $smoke = Join-Path $env:RUNNER_TEMP "kf-cli-smoke"
+          Remove-Item -Recurse -Force $smoke -ErrorAction SilentlyContinue
+          Expand-Archive -LiteralPath $zip -DestinationPath $smoke
+          $smokeHome = Join-Path $env:RUNNER_TEMP "kf-cli-smoke-home"
+          New-Item -ItemType Directory -Force -Path $smokeHome | Out-Null
+          $env:HOME = $smokeHome
+          $env:USERPROFILE = $smokeHome
+          $exe = Join-Path $smoke "xuangene.exe"
+          $raw = & $exe version --output json | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "packaged version smoke failed: exit $LASTEXITCODE" }
+          $doc = $raw | ConvertFrom-Json
+          if ($doc.version -ne $ver) { throw "packaged version = '$($doc.version)', want '$ver'" }
+          if ($doc.build_dirty_inputs -ne 0) { throw "packaged build_dirty_inputs = $($doc.build_dirty_inputs), want 0" }
+          if ($doc.os -ne "windows") { throw "packaged os = '$($doc.os)', want windows" }
+          Write-Host "packaged smoke ok: version=$($doc.version) commit=$($doc.commit) dirty=$($doc.build_dirty_inputs)"
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xuangene-cli-${{ steps.version.outputs.value }}
+          path: ${{ runner.temp }}/kf-cli-release
+          if-no-files-found: error
