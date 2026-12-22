@@ -55,6 +55,7 @@ type tbFakeBridge struct {
 	sendActive    int
 	sendMaxActive int
 	sendDelay     time.Duration
+	sendIgnoreCtx bool
 	sendErr       error
 
 	events   chan BridgeEvent
@@ -102,15 +103,20 @@ func (b *tbFakeBridge) recordSend(ctx context.Context, call tbSendCall) error {
 	}
 	delay := b.sendDelay
 	err := b.sendErr
+	ignoreCtx := b.sendIgnoreCtx
 	b.mu.Unlock()
 	if delay > 0 {
-		select {
-		case <-time.After(delay):
-		case <-ctx.Done():
-			b.mu.Lock()
-			b.sendActive--
-			b.mu.Unlock()
-			return ctx.Err()
+		if ignoreCtx {
+			time.Sleep(delay)
+		} else {
+			select {
+			case <-time.After(delay):
+			case <-ctx.Done():
+				b.mu.Lock()
+				b.sendActive--
+				b.mu.Unlock()
+				return ctx.Err()
+			}
 		}
 	}
 	b.mu.Lock()
@@ -775,7 +781,7 @@ func TestHubHelloTokenGatingAndBridgeStart(t *testing.T) {
 	}
 
 	// Bridge reports connected -> broadcast to c1.
-	fb.events <- BridgeEvent{State: StateConnected, Reason: ReasonStartup, SelfUserID: "u_1001"}
+	fb.events <- BridgeEvent{State: StateConnected, SelfUserID: "u_1001"}
 	ev, err := c1.readFrame()
 	if err != nil {
 		t.Fatalf("read connection event: %v", err)
@@ -786,6 +792,9 @@ func TestHubHelloTokenGatingAndBridgeStart(t *testing.T) {
 	params := ev["params"].(map[string]any)
 	if params["state"] != StateConnected || params["selfUserId"] != "u_1001" {
 		t.Fatalf("connection params=%v", params)
+	}
+	if _, hasReason := params["reason"]; hasReason {
+		t.Fatalf("empty bridge reason must clear stateReason: %v", params)
 	}
 
 	// Second client with a different token while connected: keep current token.
@@ -1455,6 +1464,98 @@ func mustNoSecretsAny(t *testing.T, name, raw string) {
 		t.Fatalf("%s: %v", name, err)
 	}
 	mustNoSecrets(t, name, v)
+}
+
+func TestHubFrameSizeBoundary(t *testing.T) {
+	tbFrameOfSize := func(size int) string {
+		prefix := `{"id":1,"method":"ping","params":{},"pad":"`
+		suffix := `"}`
+		if size < len(prefix)+len(suffix) {
+			t.Fatalf("size too small: %d", size)
+		}
+		return prefix + strings.Repeat("a", size-len(prefix)-len(suffix)) + suffix
+	}
+	cases := []struct {
+		name     string
+		size     int
+		crlf     bool
+		wantCode string
+	}{
+		{"exact-max-lf", FrameMaxBytes, false, ""},
+		{"exact-max-crlf", FrameMaxBytes, true, ""},
+		{"over-max-lf", FrameMaxBytes + 1, false, CodeFrameTooLarge},
+		{"over-max-crlf", FrameMaxBytes + 1, true, CodeFrameTooLarge},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := tbNewHub(t, tbHubOpts{})
+			c := tbDial(t, h)
+			tbHandshake(t, c, 1, "rc-token-A", nil)
+			line := tbFrameOfSize(tc.size)
+			if tc.crlf {
+				line += "\r"
+			}
+			_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if _, err := c.conn.Write([]byte(line + "\n")); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			resp, _, err := c.readResponse()
+			if err != nil {
+				t.Fatalf("read response: %v", err)
+			}
+			if tc.wantCode == "" {
+				if resp["result"] == nil {
+					t.Fatalf("expected ping result, got %v", resp)
+				}
+				return
+			}
+			if code := tbErrorCode(t, resp); code != tc.wantCode {
+				t.Fatalf("error=%s, want %s", code, tc.wantCode)
+			}
+			c.expectClosed()
+		})
+	}
+}
+
+func TestHubExpiredQueuedBridgeOpIsSkipped(t *testing.T) {
+	fb := newTbFakeBridge()
+	fb.mu.Lock()
+	fb.sendDelay = 150 * time.Millisecond // ignores ctx on purpose (blocks the actor)
+	fb.sendIgnoreCtx = true
+	fb.mu.Unlock()
+	h, _ := tbNewHub(t, tbHubOpts{
+		Bridge: fb,
+		Mutate: func(cfg *Config) { cfg.RPCTimeout = 60 * time.Millisecond },
+	})
+	c := tbDial(t, h)
+	tbHandshake(t, c, 1, "rc-token-A", []string{"RC:TxtMsg"})
+	tbWaitFor(t, "initial connect", func() bool { return len(fb.connectCalls()) == 1 })
+	fb.events <- BridgeEvent{State: StateConnected, SelfUserID: "u_1001"}
+	if _, err := c.readFrame(); err != nil {
+		t.Fatalf("read connected: %v", err)
+	}
+	send := func(id int64) {
+		if err := c.send(map[string]any{"id": id, "method": MethodSendPrivate, "params": map[string]any{
+			"toUserId": "u_2002", "objectName": "RC:TxtMsg", "content": `{"content":"hi"}`,
+		}}); err != nil {
+			t.Fatalf("send: %v", err)
+		}
+	}
+	send(2) // occupies the actor past its 60ms deadline
+	send(3) // queued behind it; expires before the actor gets to it
+	for i := 0; i < 2; i++ {
+		resp, _, err := c.readResponse()
+		if err != nil {
+			t.Fatalf("read response %d: %v", i, err)
+		}
+		if code := tbErrorCode(t, resp); code != CodeBridgeTimeout {
+			t.Fatalf("response %d error=%s, want bridge_timeout", i, code)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	if calls := fb.sendCalls(); len(calls) != 1 {
+		t.Fatalf("expired queued send was executed: sends=%d, want 1", len(calls))
+	}
 }
 
 func TestHubControlStatusReflectsClientsAndCounters(t *testing.T) {
