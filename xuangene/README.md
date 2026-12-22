@@ -22,7 +22,7 @@ Go module；`legacycli` 与 `packages/agentsbb-sidecar` 仍由仓库原有结构
 - `internal/cli/`、`internal/daemon/`：HTTP 客户端/更新器与 daemon 执行器。
 - `internal/shellguard/`：危险 shell 命令校验（含 `ShellSecurityLevel` 家族）。
 - `internal/resumecheck/`、`internal/sourcecontext/`：从 server 复制的最小依赖包。
-- `internal/{agentconfig,auth,logger,repoprompt,runtimeapps,selfexec,skill,util}/`、
+- `internal/{agentconfig,auth,logger,rchub,repoprompt,runtimeapps,selfexec,skill,util}/`、
   `pkg/{agent,protocol,redact,remotemcp,skillbundle,taskfailure}/`：迁入的共享包。
 - `scripts/`：`kf_package_cli.ps1`、`kf_tar.go` 与 CLI daemon 测试依赖的
   `agent-cli-command-names.txt`、`go-test-with-agent-cli-guard.sh`。
@@ -42,7 +42,7 @@ Go 版本见 `go.mod`（1.26.6）。CI 定义在 `.github/workflows/xuangene-ci.
 测试（常规包与 `pkg/agent` 分开、`pkg/agent` 用 `-p 2 -parallel 2` 节流，`-timeout 30m`）、
 `go test -race`（关键纯逻辑包）、`go vet ./...`、`gofmt` 与 `go mod tidy` 漂移检查。
 `internal/depguard` 通过 `go list -test -deps ./...` 断言 CLI 依赖不越出本 module 迁入的包
-白名单（26 个包，即 `go list ./...` 全部，含 `internal/shellguard`）。
+白名单（27 个包，即 `go list ./...` 全部，含 `internal/shellguard` 与 P1 新增 `internal/rchub`）。
 
 ## 打包与发布
 

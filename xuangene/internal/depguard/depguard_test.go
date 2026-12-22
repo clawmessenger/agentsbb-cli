@@ -22,6 +22,7 @@ var allowedServerPackages = map[string]bool{
 	"github.com/xuangene/xuangene/server/internal/daemon/repocache":   true,
 	"github.com/xuangene/xuangene/server/internal/depguard":           true,
 	"github.com/xuangene/xuangene/server/internal/logger":             true,
+	"github.com/xuangene/xuangene/server/internal/rchub":              true,
 	"github.com/xuangene/xuangene/server/internal/repoprompt":         true,
 	"github.com/xuangene/xuangene/server/internal/resumecheck":        true,
 	"github.com/xuangene/xuangene/server/internal/runtimeapps":        true,

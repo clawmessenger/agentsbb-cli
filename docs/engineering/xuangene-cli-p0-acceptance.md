@@ -9,8 +9,8 @@ rebase 后提交：`a665e41`（Task 2 迁入 module）、`d770a73`（Task 3 测�
 ## A. 模块边界与依赖
 
 - `xuangene/go.mod`：`module github.com/xuangene/xuangene/server`、`go 1.26.6`；无 `replace`，无 `go.work`，与 `server/` 是并列独立 module。
-- `xuangene` 共 26 个包（`cd xuangene && go list ./...`），无 multica 服务端包/未迁入包。
-- `xuangene/internal/depguard` 白名单覆盖上述全部 26 个包（`github.com/xuangene/xuangene/server/` 前缀完整名单），测试扫描全 module（`go list -test -deps ./...`，同时覆盖测试变体 `pkg [pkg.test]`/`pkg.test`）并断言命中包数不少于白名单长度；作为 `xuangene-ci.yml` 的 `go test ./...` 门禁。
+- `xuangene` 共 27 个包（`cd xuangene && go list ./...`；P0 基线 26 个 + P1 `internal/rchub`），无 multica 服务端包/未迁入包。
+- `xuangene/internal/depguard` 白名单覆盖上述全部 27 个包（`github.com/xuangene/xuangene/server/` 前缀完整名单），测试扫描全 module（`go list -test -deps ./...`，同时覆盖测试变体 `pkg [pkg.test]`/`pkg.test`）并断言命中包数不少于白名单长度；作为 `xuangene-ci.yml` 的 `go test ./...` 门禁。
 - `git diff origin/main..HEAD -- server legacycli packages/agentsbb-sidecar .github/workflows/agentsbb-release.yml` 为空（multica 与 agentsbb 既有资产零改动）。
 
 复现与负例输出：
