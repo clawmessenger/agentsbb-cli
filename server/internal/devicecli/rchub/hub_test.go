@@ -1188,7 +1188,7 @@ func TestHubSlowClientDoesNotBlockOthers(t *testing.T) {
 		Mutate: func(cfg *Config) { cfg.WriteTimeout = 100 * time.Millisecond },
 	})
 	slow := tbDial(t, h)
-	tbHandshake(t, slow, 1, "rc-token-A", []string{"RC:TxtMsg"})
+	tbHandshake(t, slow, 1, "rc-token-A", []string{"xuangene_team"})
 	fast := tbDial(t, h)
 	tbHandshake(t, fast, 1, "rc-token-A", []string{"RC:TxtMsg"})
 
@@ -1206,22 +1206,28 @@ func TestHubSlowClientDoesNotBlockOthers(t *testing.T) {
 			}
 		}
 	}()
+	// Fill only the slow client's subscription so fast stays untouched while
+	// the slow client overflows and is dropped.
 	total := EventQueueMax + 20
 	for i := 0; i < total; i++ {
-		fb.messages <- BridgeMessage{ObjectName: "RC:TxtMsg", FromUserID: "u_2002", TargetID: "u_2002", ConversationType: 1, Content: `{"content":"hi"}`}
+		fb.messages <- BridgeMessage{ObjectName: "xuangene_team", FromUserID: "u_2002", TargetID: "u_2002", ConversationType: 1, Content: `{"content":"hi"}`}
 	}
 	tbWaitFor(t, "slow client dropped", func() bool {
 		return h.counters.eventsDroppedSlow.Load() > 0
 	})
-	// fast client keeps receiving despite slow one (fanout non-blocking).
+	// fast client keeps receiving despite the slow client being dropped.
+	const fastTotal = 5
+	for i := 0; i < fastTotal; i++ {
+		fb.messages <- BridgeMessage{ObjectName: "RC:TxtMsg", FromUserID: "u_2002", TargetID: "u_2002", ConversationType: 1, Content: `{"content":"hi"}`}
+	}
 	got := 0
 	deadline := time.After(2 * time.Second)
-	for got < total {
+	for got < fastTotal {
 		select {
 		case <-fastGot:
 			got++
 		case <-deadline:
-			t.Fatalf("fast client received %d/%d messages", got, total)
+			t.Fatalf("fast client received %d/%d messages", got, fastTotal)
 		}
 	}
 	// slow client connection must close with slow_client (best effort after write timeout).

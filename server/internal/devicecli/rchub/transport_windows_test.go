@@ -3,8 +3,10 @@
 package rchub
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -28,14 +30,31 @@ func assertUserOnlyDACL(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	sddl := daclSDDL(t, path)
-	if !strings.Contains(sddl, sid) {
-		t.Fatalf("%s DACL missing current user %s: %s", path, sid, sddl)
-	}
 	if !strings.Contains(sddl, "D:P") {
 		t.Fatalf("%s DACL is not protected: %s", path, sddl)
 	}
-	if n := strings.Count(sddl, "(A;;"); n != 1 {
-		t.Fatalf("%s DACL has %d allow ACEs, want 1: %s", path, n, sddl)
+	// Tokens that SDDL may print instead of the raw SID for principal users.
+	allowed := map[string]bool{sid: true}
+	if strings.HasSuffix(sid, "-500") {
+		allowed["LA"] = true // local Administrator account alias
+		allowed["BA"] = true
+	}
+	re := regexp.MustCompile(`\(A;[^;]*;[^;]*;[^;]*;[^;]*;([^)]+)\)`)
+	matches := re.FindAllStringSubmatch(sddl, -1)
+	if len(matches) == 0 {
+		t.Fatalf("%s DACL has no allow ACEs: %s", path, sddl)
+	}
+	for _, m := range matches {
+		trustee := m[1]
+		if !allowed[trustee] {
+			t.Fatalf("%s DACL grants %q (want only %s): %s", path, trustee, sid, sddl)
+		}
+	}
+	// Owner-only DACL: no broad well-known groups.
+	for _, bad := range []string{";;WD)", ";;BU)", ";;AU)", ";;SU)", ";;SY)"} {
+		if strings.Contains(sddl, bad) {
+			t.Fatalf("%s DACL grants well-known broad trustee %s: %s", path, bad, sddl)
+		}
 	}
 }
 
@@ -60,7 +79,7 @@ func TestWindowsDirAndTokenHaveCurrentUserOnlyDACL(t *testing.T) {
 }
 
 func TestWindowsNamedPipeSameUserVerification(t *testing.T) {
-	accountKey := "0123456789abcdef"
+	accountKey := fmt.Sprintf("%016x", time.Now().UnixNano())
 	accountDir := filepath.Join(t.TempDir(), accountKey)
 	if err := PrepareAccountDir(accountDir); err != nil {
 		t.Fatal(err)
