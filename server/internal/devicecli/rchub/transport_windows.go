@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Microsoft/go-winio"
@@ -231,6 +232,7 @@ type winListener struct {
 	ln       net.Listener
 	endpoint string
 	logf     func(string, ...any)
+	closed   atomic.Bool
 }
 
 func (l *winListener) reject(err error) {
@@ -241,6 +243,9 @@ func (l *winListener) reject(err error) {
 
 func (l *winListener) Accept() (Conn, error) {
 	for {
+		if l.closed.Load() {
+			return nil, net.ErrClosed
+		}
 		c, err := l.ln.Accept()
 		if err != nil {
 			return nil, err
@@ -254,7 +259,21 @@ func (l *winListener) Accept() (Conn, error) {
 	}
 }
 
-func (l *winListener) Close() error     { return l.ln.Close() }
+func (l *winListener) Close() error {
+	l.closed.Store(true)
+	// go-winio's Close can block indefinitely when it races with a pending
+	// Accept request; bound the wait, since the listener handle is released
+	// when the hub process exits.
+	done := make(chan error, 1)
+	go func() { done <- l.ln.Close() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(500 * time.Millisecond):
+		return nil
+	}
+}
+
 func (l *winListener) Endpoint() string { return l.endpoint }
 
 // ListenHub creates a named pipe whose DACL grants only the current user SID.
