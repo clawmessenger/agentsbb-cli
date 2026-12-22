@@ -1,0 +1,32 @@
+[
+  {
+    "case": "usage",
+    "exitCode": 2,
+    "stderr": "{\"error\":\"task bind 需要 --session（释放传 --session=）\",\"code\":\"usage\"}\n"
+  },
+  {
+    "case": "daemon-unavailable",
+    "exitCode": 4,
+    "stderr": "{\"error\":\"本机没有 daemon.id，先启动一次 daemon\",\"code\":\"daemon-unavailable\"}\n"
+  },
+  {
+    "case": "server",
+    "exitCode": 5,
+    "stderr": "{\"error\":\"GET /api/kf/tasks/1a2b3c4d-0001-4000-8000-000000000001?daemon_id=9e1f0c4a-5b27-4d83-8a06-2c7e1f9b4d50\\u0026max_chars=0 returned 500: boom\",\"code\":\"server\"}\n"
+  },
+  {
+    "case": "not-found",
+    "exitCode": 6,
+    "stderr": "{\"error\":\"这个任务不在这台机器上，可能已被删除、换了机器，或属于其它工作区\",\"code\":\"not-found\"}\n"
+  },
+  {
+    "case": "conflict-completed",
+    "exitCode": 3,
+    "stderr": "{\"error\":\"这个任务已经完成了，不能再接手\",\"code\":\"conflict\",\"taskStatus\":\"completed\"}\n"
+  },
+  {
+    "case": "conflict-holder",
+    "exitCode": 3,
+    "stderr": "{\"error\":\"任务已经绑定到另一个会话，换绑需要显式确认\",\"code\":\"conflict\",\"taskStatus\":\"running\",\"holder\":{\"daemonId\":\"9e1f0c4a-5b27-4d83-8a06-2c7e1f9b4d50\",\"daemonName\":\"LAPTOP-GOLDEN\",\"sessionId\":\"ses_golden_old\"}}\n"
+  }
+]

@@ -1,0 +1,23 @@
+## 协议
+
+1. 每轮汇报都写成 issue 评论：
+   ```bash
+   xuangene issue comment add 1a2b3c4d-0003-4000-8000-000000000003 --workspace-id 1a2b3c4d-0006-4000-8000-000000000006 --content "本轮做了什么"
+   ```
+2. 任务只有在你发出「结束评论」后才算完成。结束评论必须用 `--content-file` 发送
+   （`--content` 会解码 \n \r \t 和反斜杠，JSON 里的反斜杠会被吃掉，评论就不是合法 JSON）。
+3. 把下面这段 JSON 原样写进当前工作目录的 `.xuangene-done.json`：
+   ```json
+   {"status":"completed","summary":"一句话说明做了什么","output_event":"Done"}
+   ```
+4. 用该文件发送结束评论（`--content-file` 只接受当前工作目录内的路径）。
+   产出文件必须挂在**同一条**评论上（下游只从这条评论取附件）；有多个产出就重复写 `--attachment`：
+   ```bash
+   xuangene issue comment add 1a2b3c4d-0003-4000-8000-000000000003 --workspace-id 1a2b3c4d-0006-4000-8000-000000000006 --content-file .xuangene-done.json --attachment 你产出的文件路径
+   ```
+5. 没上传就不算产出 —— 工作目录里的文件不会自动回传。
+6. 发完删掉 `.xuangene-done.json`（Windows 用 del，macOS/Linux 用 rm），否则它会出现在产出目录里。
+7. 平台只认显式 `status=completed`；普通评论不会推进流程，所以不要用它汇报完成。
+8. 只有一个输出事件时 `output_event` 已填好，照抄。
+9. 上游附件用「附件」小节给出的 `xuangene attachment download` 命令读取。
+10. 任务完成后本会话仍可继续对话，不影响流程。
