@@ -18,21 +18,26 @@ const usage = `usage:
 `
 
 func main() {
-	if len(os.Args) < 2 {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) < 1 {
 		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		return 2
 	}
-	switch os.Args[1] {
+	switch args[0] {
 	case "--version", "version":
 		fmt.Println(version)
+		return 0
 	case "serve":
-		os.Exit(runServe(os.Args[2:]))
+		return runServe(args[1:])
 	case "status":
-		os.Exit(runStatus(os.Args[2:]))
+		return runStatus(args[1:])
 	case "stop":
-		os.Exit(runStop(os.Args[2:]))
+		return runStop(args[1:])
 	default:
 		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		return 2
 	}
 }

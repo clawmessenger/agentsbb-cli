@@ -171,39 +171,58 @@ type pipeHandleConn interface {
 	Fd() uintptr
 }
 
+// Injectable Windows identity probes; tests replace them to cover failures.
+var (
+	pipeClientPID = func(h windows.Handle) (uint32, error) {
+		var pid uint32
+		if err := windows.GetNamedPipeClientProcessId(h, &pid); err != nil {
+			return 0, err
+		}
+		return pid, nil
+	}
+	processTokenUserSID = func(pid uint32) (string, error) {
+		ph, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = windows.CloseHandle(ph) }()
+		var tok windows.Token
+		if err := windows.OpenProcessToken(ph, windows.TOKEN_QUERY, &tok); err != nil {
+			return "", err
+		}
+		defer func() { _ = tok.Close() }()
+		tu, err := tok.GetTokenUser()
+		if err != nil {
+			return "", err
+		}
+		return tu.User.Sid.String(), nil
+	}
+)
+
 // verifyNamedPipeClient resolves the pipe client's process and checks its
 // token user SID matches the hub's. A PID-based check works for every pipe
 // client (go-winio's DialPipe uses SECURITY_ANONYMOUS, which makes
 // ImpersonateNamedPipeClient fail with ERROR_CANT_OPEN_ANONYMOUS).
+// Any failure fails closed and rejects the connection.
 func verifyNamedPipeClient(c net.Conn) error {
 	hc, ok := c.(pipeHandleConn)
 	if !ok {
 		return errors.New("rchub: named pipe connection has no handle")
 	}
-	var pid uint32
-	if err := windows.GetNamedPipeClientProcessId(windows.Handle(hc.Fd()), &pid); err != nil {
-		return fmt.Errorf("rchub: GetNamedPipeClientProcessId: %w", err)
-	}
-	ph, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	pid, err := pipeClientPID(windows.Handle(hc.Fd()))
 	if err != nil {
-		return fmt.Errorf("rchub: OpenProcess client: %w", err)
+		return fmt.Errorf("rchub: resolved pipe client pid failed: %w", err)
 	}
-	defer func() { _ = windows.CloseHandle(ph) }()
-	var tok windows.Token
-	if err := windows.OpenProcessToken(ph, windows.TOKEN_QUERY, &tok); err != nil {
-		return fmt.Errorf("rchub: OpenProcessToken client: %w", err)
-	}
-	defer func() { _ = tok.Close() }()
-	tu, err := tok.GetTokenUser()
+	clientSID, err := processTokenUserSID(pid)
 	if err != nil {
-		return err
+		return fmt.Errorf("rchub: pipe client pid=%d token SID failed: %w", pid, err)
 	}
 	_, currentSID, err := currentUserSID()
 	if err != nil {
-		return err
+		return fmt.Errorf("rchub: hub token SID failed: %w", err)
 	}
-	if tu.User.Sid.String() != currentSID {
-		return errors.New("rchub: pipe client is a different user")
+	if clientSID != currentSID {
+		return fmt.Errorf("rchub: pipe client pid=%d is a different user", pid)
 	}
 	return nil
 }
@@ -211,6 +230,13 @@ func verifyNamedPipeClient(c net.Conn) error {
 type winListener struct {
 	ln       net.Listener
 	endpoint string
+	logf     func(string, ...any)
+}
+
+func (l *winListener) reject(err error) {
+	if l.logf != nil {
+		l.logf("named pipe client rejected: %v", err)
+	}
 }
 
 func (l *winListener) Accept() (Conn, error) {
@@ -220,6 +246,7 @@ func (l *winListener) Accept() (Conn, error) {
 			return nil, err
 		}
 		if err := verifyNamedPipeClient(c); err != nil {
+			l.reject(err)
 			_ = c.Close()
 			continue
 		}
@@ -231,7 +258,8 @@ func (l *winListener) Close() error     { return l.ln.Close() }
 func (l *winListener) Endpoint() string { return l.endpoint }
 
 // ListenHub creates a named pipe whose DACL grants only the current user SID.
-func ListenHub(endpoint string) (HubListener, error) {
+// An optional logf records rejected clients (pid only, never SIDs or tokens).
+func ListenHub(endpoint string, logf ...func(string, ...any)) (HubListener, error) {
 	_, sidStr, err := currentUserSID()
 	if err != nil {
 		return nil, err
@@ -241,7 +269,11 @@ func ListenHub(endpoint string) (HubListener, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &winListener{ln: ln, endpoint: endpoint}, nil
+	var logger func(string, ...any)
+	if len(logf) > 0 {
+		logger = logf[0]
+	}
+	return &winListener{ln: ln, endpoint: endpoint, logf: logger}, nil
 }
 
 // DialHub connects to the named pipe.

@@ -124,7 +124,7 @@ func formatLogf(format string, args ...any) string {
 }
 
 var (
-	logSecretKV   = regexp.MustCompile(`(?i)(token|appkey|app_key|authorization|auth|content|password|secret)\s*[=:]\s*("[^"]*"|\S+)`)
+	logSecretKV   = regexp.MustCompile(`(?i)(token|appkey|app_key|authorization|auth|content|password|secret)\s*[=:]\s*(?:bearer\s+)?("[^"]*"|\S+)`)
 	logLongSecret = regexp.MustCompile(`[A-Za-z0-9+/=_-]{32,}`)
 )
 

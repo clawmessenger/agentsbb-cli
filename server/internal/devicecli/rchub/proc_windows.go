@@ -4,6 +4,7 @@ package rchub
 
 import (
 	"errors"
+	"fmt"
 	"syscall"
 	"unsafe"
 
@@ -41,11 +42,17 @@ func NewProcessTree(pid int) (ProcessTree, error) {
 		_ = windows.CloseHandle(job)
 		return nil, err
 	}
-	if h, err := windows.OpenProcess(
+	h, err := windows.OpenProcess(
 		windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION,
-		false, uint32(pid)); err == nil {
-		_ = windows.AssignProcessToJobObject(job, h)
-		_ = windows.CloseHandle(h)
+		false, uint32(pid))
+	if err != nil {
+		_ = windows.CloseHandle(job)
+		return nil, fmt.Errorf("rchub: open bridge pid %d for job: %w", pid, err)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	if err := windows.AssignProcessToJobObject(job, h); err != nil {
+		_ = windows.CloseHandle(job)
+		return nil, fmt.Errorf("rchub: assign bridge pid %d to job: %w", pid, err)
 	}
 	return &winProcessTree{job: job, pid: pid}, nil
 }

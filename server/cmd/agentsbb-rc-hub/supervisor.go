@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"regexp"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -14,10 +16,35 @@ import (
 	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/rongcloudbridge"
 )
 
+const (
+	// managedBridgeEnv tells the sidecar that the hub owns connection
+	// lifecycle and backoff: the sidecar reports disconnects as events and
+	// never schedules its own reconnect. Standalone sidecar behavior is
+	// unchanged when the variable is unset.
+	managedBridgeEnv = "AGENTSBB_BRIDGE_MANAGED=1"
+
+	bridgeBackoffBase        = 500 * time.Millisecond
+	bridgeBackoffSteady      = 60 * time.Second
+	bridgeBackoffSteadyAfter = 5
+	bridgeBackoffMax         = 2 * time.Minute
+)
+
+// RongCloud SDK error codes treated as token rejection. The code table has no
+// authoritative source yet; S4 POC with a real invalid token must confirm and
+// narrow this set (see protocol §14.2).
+var authErrorCodes = map[int]bool{
+	20005: true,
+	31003: true,
+	30003: true,
+}
+
+var errSuperseded = errors.New("rchub: connect superseded")
+
 // bridgeSupervisor implements rchub.Bridge on top of the RongCloud sidecar
-// process. The hub serializes all bridge ops through its actor, so Connect /
-// Send* are never concurrent; only event forwarding and crash recovery run in
-// background goroutines.
+// process. All sidecar RPCs (connect, send, disconnect) are serialized by opMu
+// so the hub actor and the supervisor's own single reconnect loop can never
+// issue two concurrent connects. The supervisor owns process lifecycle,
+// backoff with jitter, and process-tree cleanup.
 type bridgeSupervisor struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -28,13 +55,28 @@ type bridgeSupervisor struct {
 	events   chan rchub.BridgeEvent
 	messages chan rchub.BridgeMessage
 
-	mu      sync.Mutex
-	proc    *rongcloudbridge.Bridge
-	creds   rchub.Credentials
-	hasCred bool
-	closed  bool
-
 	connectTimeout time.Duration
+	// jitter returns a factor in [0.8, 1.2]; nil uses math/rand.
+	jitter func() float64
+
+	// opMu serializes every sidecar RPC.
+	opMu sync.Mutex
+
+	mu         sync.Mutex
+	proc       *rongcloudbridge.Bridge
+	tree       rchub.ProcessTree
+	started    bool // at least one bridge process was started before
+	creds      rchub.Credentials
+	hasCred    bool
+	credGen    uint64
+	connGen    uint64 // generation of the last successful connect
+	connCred   *rchub.Credentials
+	authFailed bool
+	closed     bool
+
+	reconnecting       bool
+	suppressDisconnect bool
+	wake               chan struct{}
 }
 
 func newBridgeSupervisor(parent context.Context, bridgePath string, logf func(string, ...any), onRestart func()) *bridgeSupervisor {
@@ -48,6 +90,14 @@ func newBridgeSupervisor(parent context.Context, bridgePath string, logf func(st
 		events:         make(chan rchub.BridgeEvent, 64),
 		messages:       make(chan rchub.BridgeMessage, 256),
 		connectTimeout: 15 * time.Second,
+		wake:           make(chan struct{}, 1),
+	}
+}
+
+func (s *bridgeSupervisor) signalWake() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -62,45 +112,151 @@ func (s *bridgeSupervisor) customTypes() [][3]interface{} {
 	return out
 }
 
-// Connect ensures the sidecar process is running and logs it in with creds.
+func (s *bridgeSupervisor) jitterFactor() float64 {
+	if s.jitter != nil {
+		f := s.jitter()
+		if f < 0.8 {
+			return 0.8
+		}
+		if f > 1.2 {
+			return 1.2
+		}
+		return f
+	}
+	return 0.8 + rand.Float64()*0.4
+}
+
+// backoffDelay implements protocol §8.2: 0.5s exponential doubling with
+// ±20% jitter, after 5 consecutive failures 60s then 120s cap, success resets
+// the attempt counter.
+func (s *bridgeSupervisor) backoffDelay(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	var base time.Duration
+	if attempt < bridgeBackoffSteadyAfter {
+		base = bridgeBackoffBase << (attempt - 1) // 0.5s, 1s, 2s, 4s
+	} else {
+		base = bridgeBackoffSteady
+		if attempt >= bridgeBackoffSteadyAfter+1 {
+			base = bridgeBackoffMax // 120s
+		}
+	}
+	d := time.Duration(float64(base) * s.jitterFactor())
+	if d > bridgeBackoffMax {
+		d = bridgeBackoffMax
+	}
+	if d < 0 {
+		d = base
+	}
+	return d
+}
+
+// Connect is called by the hub actor. It is serialized with all other sidecar
+// RPCs and bounded by connectTimeout even when the caller ctx has no deadline.
 func (s *bridgeSupervisor) Connect(ctx context.Context, creds rchub.Credentials) error {
+	ctx, cancel := context.WithTimeout(ctx, s.connectTimeout)
+	defer cancel()
 	s.mu.Lock()
 	s.creds = creds
 	s.hasCred = true
-	proc, err := s.ensureProcLocked(s.connectTimeout)
+	s.credGen++
+	s.authFailed = false
+	gen := s.credGen
 	s.mu.Unlock()
+	err := s.connectWithGen(ctx, gen, creds)
+	s.ensureReconnectLoop()
+	s.signalWake()
+	return err
+}
+
+func (s *bridgeSupervisor) connectWithGen(ctx context.Context, gen uint64, creds rchub.Credentials) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.mu.Lock()
+	if s.closed || s.credGen != gen {
+		s.mu.Unlock()
+		return errSuperseded
+	}
+	if s.connGen == gen {
+		s.mu.Unlock()
+		return nil
+	}
+	prev := s.connCred
+	s.mu.Unlock()
+
+	proc, isRestart, err := s.ensureProc()
 	if err != nil {
+		s.logf("bridge start failed: %v", err)
 		s.emit(rchub.BridgeEvent{State: rchub.StateDisconnected, Reason: rchub.ReasonBridgeExit})
 		return rchub.ErrBridgeUnavailable
 	}
+	if isRestart && s.onRestart != nil {
+		s.onRestart()
+	}
+	needDisconnect := prev != nil && *prev != creds
+	if needDisconnect {
+		s.setSuppressDisconnect(true)
+		dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = proc.Disconnect(dctx)
+		dcancel()
+		s.mu.Lock()
+		s.connCred = nil
+		s.mu.Unlock()
+	}
 	_, err = proc.ConnectWithCustomTypes(ctx, creds.AppKey, creds.Token, s.customTypes())
+	if needDisconnect {
+		s.setSuppressDisconnect(false)
+	}
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			s.emit(rchub.BridgeEvent{State: rchub.StateDisconnected, Reason: rchub.ReasonReconnect})
+			return rchub.ErrBridgeTimeout
+		}
 		if errors.Is(err, rongcloudbridge.ErrClosed) || errors.Is(err, context.Canceled) {
 			return rchub.ErrBridgeUnavailable
 		}
 		ev := classifyConnectError(err)
+		if ev.State == rchub.StateAuthFailed {
+			s.mu.Lock()
+			s.authFailed = true
+			s.connGen = 0
+			s.mu.Unlock()
+		}
 		s.emit(ev)
-		return nil
+		return err
 	}
+	s.mu.Lock()
+	s.connCred = &creds
+	s.connGen = gen
+	s.authFailed = false
+	s.mu.Unlock()
 	return nil
 }
 
 func (s *bridgeSupervisor) SendPrivate(ctx context.Context, toUserID, objectName, content string) error {
-	proc := s.currentProc()
-	if proc == nil {
-		return rchub.ErrBridgeUnavailable
-	}
-	err := proc.SendPrivate(ctx, toUserID, objectName, content)
-	return mapBridgeErr(err)
+	return s.send(ctx, func(proc *rongcloudbridge.Bridge) error {
+		return proc.SendPrivate(ctx, toUserID, objectName, content)
+	})
 }
 
 func (s *bridgeSupervisor) SendMessageTo(ctx context.Context, conversationType int, targetID, objectName, content string) error {
-	proc := s.currentProc()
-	if proc == nil {
+	return s.send(ctx, func(proc *rongcloudbridge.Bridge) error {
+		return proc.SendMessageTo(ctx, conversationType, targetID, objectName, content)
+	})
+}
+
+func (s *bridgeSupervisor) send(ctx context.Context, fn func(*rongcloudbridge.Bridge) error) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.mu.Lock()
+	if s.closed || s.proc == nil {
+		s.mu.Unlock()
 		return rchub.ErrBridgeUnavailable
 	}
-	err := proc.SendMessageTo(ctx, conversationType, targetID, objectName, content)
-	return mapBridgeErr(err)
+	proc := s.proc
+	s.mu.Unlock()
+	return mapBridgeErr(fn(proc))
 }
 
 func mapBridgeErr(err error) error {
@@ -116,52 +272,155 @@ func mapBridgeErr(err error) error {
 	return err
 }
 
-func (s *bridgeSupervisor) currentProc() *rongcloudbridge.Bridge {
+// ensureProc starts the sidecar if needed. Callers hold opMu.
+func (s *bridgeSupervisor) ensureProc() (*rongcloudbridge.Bridge, bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
-		return nil
-	}
-	return s.proc
-}
-
-// ensureProcLocked starts the sidecar if needed. Callers hold s.mu.
-func (s *bridgeSupervisor) ensureProcLocked(readyTimeout time.Duration) (*rongcloudbridge.Bridge, error) {
-	if s.closed {
-		return nil, rongcloudbridge.ErrClosed
+		s.mu.Unlock()
+		return nil, false, rongcloudbridge.ErrClosed
 	}
 	if s.proc != nil {
 		select {
 		case <-s.proc.Done():
-			s.proc = nil
+			s.mu.Unlock()
 		default:
-			return s.proc, nil
+			proc := s.proc
+			s.mu.Unlock()
+			return proc, false, nil
 		}
 	}
+	isRestart := s.started
+	s.mu.Unlock()
+
+	// LockOSThread keeps the Pdeathsig creator thread alive across Start.
+	runtime.LockOSThread()
 	proc, err := rongcloudbridge.Start(s.ctx, rongcloudbridge.Options{
-		BinaryPath: s.bridgePath,
-		Stderr:     stderrLogger{logf: s.logf},
+		BinaryPath:  s.bridgePath,
+		Stderr:      stderrLogger{logf: s.logf},
+		SysProcAttr: rchub.DetachedProcessAttr(),
+		Env:         []string{managedBridgeEnv},
 	})
+	runtime.UnlockOSThread()
 	if err != nil {
-		s.logf("bridge start failed: %v", err)
-		return nil, err
+		return nil, false, err
 	}
-	readyCtx, cancel := context.WithTimeout(s.ctx, readyTimeout)
+	tree, terr := rchub.NewProcessTree(proc.PID())
+	if terr != nil {
+		s.logf("bridge process tree setup failed: %v", terr)
+		_ = proc.Close()
+		return nil, false, terr
+	}
+	readyCtx, cancel := context.WithTimeout(s.ctx, s.connectTimeout)
 	err = proc.WaitReady(readyCtx)
 	cancel()
 	if err != nil {
 		s.logf("bridge not ready: %v", err)
 		_ = proc.Close()
-		return nil, err
+		_ = tree.Kill()
+		_ = tree.Close()
+		return nil, false, err
+	}
+	s.mu.Lock()
+	if s.closed || s.proc != nil {
+		s.mu.Unlock()
+		_ = proc.Close()
+		_ = tree.Kill()
+		_ = tree.Close()
+		return nil, false, errSuperseded
 	}
 	s.proc = proc
-	if s.onRestart != nil {
-		s.onRestart()
-	}
+	s.tree = tree
+	s.started = true
+	s.mu.Unlock()
 	go s.forwardEvents(proc)
 	go s.forwardMessages(proc)
 	go s.watchProcess(proc)
-	return proc, nil
+	return proc, isRestart, nil
+}
+
+// ensureReconnectLoop starts the single background reconnect worker. The
+// worker keeps running for the supervisor lifetime and wakes on signalWake.
+func (s *bridgeSupervisor) ensureReconnectLoop() {
+	s.mu.Lock()
+	if s.reconnecting || s.closed || !s.hasCred {
+		s.mu.Unlock()
+		return
+	}
+	s.reconnecting = true
+	s.mu.Unlock()
+	go s.reconnectLoop()
+}
+
+func (s *bridgeSupervisor) reconnectLoop() {
+	defer func() {
+		s.mu.Lock()
+		s.reconnecting = false
+		s.mu.Unlock()
+	}()
+	attempt := 0
+	for {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return
+		}
+		hasCred := s.hasCred
+		gen := s.credGen
+		credGen := gen
+		connected := gen != 0 && s.connGen == credGen
+		auth := s.authFailed
+		creds := s.creds
+		s.mu.Unlock()
+		if !hasCred || connected || auth {
+			attempt = 0
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-s.wake:
+				continue
+			}
+		}
+		attempt++
+		delay := s.backoffDelay(attempt)
+		if attempt >= bridgeBackoffSteadyAfter {
+			s.logf("bridge reconnect attempt=%d backoff=%s", attempt, delay)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-s.ctx.Done():
+			timer.Stop()
+			return
+		case <-s.wake:
+			timer.Stop()
+			attempt = 0
+			continue
+		case <-timer.C:
+		}
+		s.mu.Lock()
+		if s.closed || s.credGen != gen || s.authFailed || (s.connGen == gen && gen != 0) {
+			s.mu.Unlock()
+			attempt = 0
+			continue
+		}
+		s.mu.Unlock()
+		s.emit(rchub.BridgeEvent{State: rchub.StateConnecting, Reason: rchub.ReasonReconnect})
+		ctx, cancel := context.WithTimeout(s.ctx, s.connectTimeout)
+		err := s.connectWithGen(ctx, gen, creds)
+		cancel()
+		if err == nil || errors.Is(err, errSuperseded) {
+			attempt = 0
+			continue
+		}
+		if ev := classifyConnectError(err); ev.State == rchub.StateAuthFailed {
+			attempt = 0
+			continue
+		}
+		select {
+		case <-s.ctx.Done():
+			return
+		default:
+		}
+	}
 }
 
 func (s *bridgeSupervisor) forwardEvents(proc *rongcloudbridge.Bridge) {
@@ -171,31 +430,58 @@ func (s *bridgeSupervisor) forwardEvents(proc *rongcloudbridge.Bridge) {
 		}
 		switch ev.Event {
 		case "connection":
-			out := rchub.BridgeEvent{SelfUserID: ev.SelfUserID}
-			switch ev.State {
-			case rchub.StateConnected:
-				out.State = rchub.StateConnected
-			case rchub.StateDisconnected:
-				if ev.HasCode && isAuthCode(ev.Code) {
-					out.State = rchub.StateAuthFailed
-					out.Reason = rchub.ReasonAuthFailed
-				} else {
-					out.State = rchub.StateDisconnected
-					out.Reason = rchub.ReasonReconnect
-				}
-			case rchub.StateConnecting:
-				out.State = rchub.StateConnecting
-				out.Reason = rchub.ReasonReconnect
-			default:
-				continue
-			}
-			if ev.HasCode {
-				out.Code = ev.Code
-				out.HasCode = true
-			}
-			s.emit(out)
+			s.handleConnectionEvent(ev)
 		}
 	}
+}
+
+func (s *bridgeSupervisor) handleConnectionEvent(ev rongcloudbridge.Event) {
+	out := rchub.BridgeEvent{SelfUserID: ev.SelfUserID}
+	switch ev.State {
+	case rchub.StateConnected:
+		out.State = rchub.StateConnected
+	case rchub.StateDisconnected:
+		s.mu.Lock()
+		suppressed := s.suppressDisconnect || s.closed
+		s.mu.Unlock()
+		if suppressed {
+			return
+		}
+		if ev.HasCode && authErrorCodes[ev.Code] {
+			out.State = rchub.StateAuthFailed
+			out.Reason = rchub.ReasonAuthFailed
+		} else {
+			out.State = rchub.StateDisconnected
+			out.Reason = rchub.ReasonReconnect
+		}
+	case rchub.StateConnecting:
+		out.State = rchub.StateConnecting
+		out.Reason = rchub.ReasonReconnect
+	case rchub.ReasonDisconnect:
+		out.State = rchub.StateDisconnected
+		out.Reason = rchub.ReasonDisconnect
+	default:
+		return
+	}
+	if ev.HasCode {
+		out.Code = ev.Code
+		out.HasCode = true
+	}
+	s.mu.Lock()
+	switch out.State {
+	case rchub.StateConnected:
+		s.connGen = s.credGen
+		s.authFailed = false
+	case rchub.StateAuthFailed:
+		s.connGen = 0
+		s.authFailed = true
+	case rchub.StateDisconnected:
+		s.connGen = 0
+	}
+	s.mu.Unlock()
+	s.emit(out)
+	s.ensureReconnectLoop()
+	s.signalWake()
 }
 
 func (s *bridgeSupervisor) forwardMessages(proc *rongcloudbridge.Bridge) {
@@ -220,14 +506,20 @@ func (s *bridgeSupervisor) forwardMessages(proc *rongcloudbridge.Bridge) {
 	}
 }
 
-// watchProcess reports a bridge exit and respawns the sidecar with backoff
-// (0.5s -> 30s + jitter, 2 minute cap) while a recent token exists.
+// watchProcess reports a bridge exit and triggers a single reconnect loop.
 func (s *bridgeSupervisor) watchProcess(proc *rongcloudbridge.Bridge) {
 	<-proc.Done()
 	s.mu.Lock()
 	isCurrent := s.proc == proc && !s.closed
 	if isCurrent {
 		s.proc = nil
+		if s.tree != nil {
+			_ = s.tree.Kill()
+			_ = s.tree.Close()
+			s.tree = nil
+		}
+		s.connCred = nil
+		s.connGen = 0
 	}
 	closed := s.closed
 	hasCred := s.hasCred
@@ -236,53 +528,16 @@ func (s *bridgeSupervisor) watchProcess(proc *rongcloudbridge.Bridge) {
 		return
 	}
 	s.emit(rchub.BridgeEvent{State: rchub.StateDisconnected, Reason: rchub.ReasonBridgeExit})
-	if !hasCred {
-		return
+	if hasCred {
+		s.ensureReconnectLoop()
+		s.signalWake()
 	}
-	go s.reconnectLoop()
 }
 
-func (s *bridgeSupervisor) reconnectLoop() {
-	backoff := 500 * time.Millisecond
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return
-		}
-		creds, hasCred := s.creds, s.hasCred
-		proc, err := s.ensureProcLocked(s.connectTimeout)
-		s.mu.Unlock()
-		if err == nil {
-			s.emit(rchub.BridgeEvent{State: rchub.StateConnecting, Reason: rchub.ReasonTokenRefresh})
-			ctx, cancel := context.WithTimeout(s.ctx, s.connectTimeout)
-			_, cerr := proc.ConnectWithCustomTypes(ctx, creds.AppKey, creds.Token, s.customTypes())
-			cancel()
-			if cerr == nil {
-				return
-			}
-			ev := classifyConnectError(cerr)
-			s.emit(ev)
-			if ev.State == rchub.StateAuthFailed {
-				return
-			}
-		}
-		if !hasCred {
-			return
-		}
-		backoff *= 2
-		if backoff > 2*time.Minute {
-			backoff = 2 * time.Minute
-		}
-		if backoff > 30*time.Second {
-			backoff = 30 * time.Second
-		}
-	}
+func (s *bridgeSupervisor) setSuppressDisconnect(v bool) {
+	s.mu.Lock()
+	s.suppressDisconnect = v
+	s.mu.Unlock()
 }
 
 func (s *bridgeSupervisor) isCurrent(proc *rongcloudbridge.Bridge) bool {
@@ -307,28 +562,36 @@ func (s *bridgeSupervisor) Close() {
 	}
 	s.closed = true
 	proc := s.proc
+	tree := s.tree
 	s.proc = nil
+	s.tree = nil
 	s.mu.Unlock()
 	s.cancel()
 	if proc != nil {
+		dctx, dcancel := context.WithTimeout(context.Background(), time.Second)
+		_ = proc.Disconnect(dctx)
+		dcancel()
+	}
+	if tree != nil {
+		_ = tree.Kill()
+	}
+	if proc != nil {
 		_ = proc.Close()
 	}
-}
-
-var imlibConnectErr = regexp.MustCompile(`imlib connect failed:\s*(-?\d+)\s*(.*)`)
-
-// isAuthCode reports whether a RongCloud code means the token itself was
-// rejected (rather than a transient transport failure).
-func isAuthCode(code int) bool {
-	switch code {
-	case 20005, 31003, 30003:
-		return true
+	if tree != nil {
+		_ = tree.Close()
 	}
-	return false
 }
+
+var imlibConnectErr = regexp.MustCompile(`imlib (?:connect|reconnect) failed:\s*(-?\d+)\s*(.*)`)
+
+// Token-rejection text fallback, only used when no structured code is parsed.
+var authTextFallback = regexp.MustCompile(`(?i)token[^\n]{0,32}(invalid|expired|rejected|unauthorized)`)
 
 // classifyConnectError maps a sidecar connect failure to a connection event.
-// Token rejection is auth_failed; anything else is a disconnected retry.
+// Structured codes are authoritative; the text regex is a fallback only when
+// no code could be parsed. Unknown non-zero codes are treated as transient
+// disconnected/reconnect.
 func classifyConnectError(err error) rchub.BridgeEvent {
 	msg := err.Error()
 	ev := rchub.BridgeEvent{State: rchub.StateDisconnected, Reason: rchub.ReasonReconnect}
@@ -336,15 +599,14 @@ func classifyConnectError(err error) rchub.BridgeEvent {
 		if code, perr := strconv.Atoi(m[1]); perr == nil {
 			ev.Code = code
 			ev.HasCode = true
-			if isAuthCode(code) {
+			if authErrorCodes[code] {
 				ev.State = rchub.StateAuthFailed
 				ev.Reason = rchub.ReasonAuthFailed
-				return ev
 			}
+			return ev
 		}
 	}
-	lower := fmt.Sprint(msg)
-	if regexp.MustCompile(`(?i)(invalid|expired|unauthorized).*token|token.*(invalid|expired|rejected|unauthorized)`).MatchString(lower) {
+	if authTextFallback.MatchString(msg) {
 		ev.State = rchub.StateAuthFailed
 		ev.Reason = rchub.ReasonAuthFailed
 	}
@@ -352,3 +614,4 @@ func classifyConnectError(err error) rchub.BridgeEvent {
 }
 
 var _ io.Writer = stderrLogger{}
+var _ = fmt.Sprint

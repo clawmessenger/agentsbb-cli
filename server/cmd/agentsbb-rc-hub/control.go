@@ -40,17 +40,17 @@ func runStatus(args []string) int {
 		printJSON(map[string]any{"running": false})
 		return 0
 	}
-	token, err := rchub.ReadHubToken(accountDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "rc-hub: read hub.token: %v\n", err)
-		return 1
-	}
 	conn, err := rchub.DialHub(info.Endpoint, controlDialTimeout)
 	if err != nil {
 		printJSON(map[string]any{"running": false})
 		return 0
 	}
 	defer func() { _ = conn.Close() }()
+	token, err := rchub.ReadHubToken(accountDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "rc-hub: read hub.token: %v\n", err)
+		return 1
+	}
 	resp, err := controlCall(conn, token, rchub.ControlOpStatus, controlReadTimeout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "rc-hub: control status: %v\n", err)

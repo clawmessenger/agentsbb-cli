@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -85,6 +86,11 @@ type Options struct {
 	Args []string
 	// Stderr is where sidecar logs are forwarded. Nil drops them.
 	Stderr io.Writer
+	// SysProcAttr optionally customizes child process creation (process group,
+	// job object, detached/no-window). Nil uses the default Go attributes.
+	SysProcAttr *syscall.SysProcAttr
+	// Env adds extra environment variables (KEY=VALUE) to the child process.
+	Env []string
 }
 
 // Bridge is a running sidecar process.
@@ -115,6 +121,10 @@ func Start(ctx context.Context, opts Options) (*Bridge, error) {
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(runCtx, bin, opts.Args...)
+	cmd.SysProcAttr = opts.SysProcAttr
+	if len(opts.Env) > 0 {
+		cmd.Env = append(os.Environ(), opts.Env...)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -399,6 +409,14 @@ func (b *Bridge) wait() {
 
 // Done is closed when the sidecar process exits.
 func (b *Bridge) Done() <-chan struct{} { return b.done }
+
+// PID returns the sidecar process id, or 0 if it has not started.
+func (b *Bridge) PID() int {
+	if b.cmd == nil || b.cmd.Process == nil {
+		return 0
+	}
+	return b.cmd.Process.Pid
+}
 
 // Messages receives inbound RongCloud messages from the sidecar.
 func (b *Bridge) Messages() <-chan Message { return b.messages }

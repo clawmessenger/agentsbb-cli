@@ -23,8 +23,7 @@ var accountKeyPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
 func runServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	dir := fs.String("dir", "", "account directory (<root>/<accountKey>)")
-	hubDir := fs.String("hub-dir", "", "hub root directory (alternative to --dir)")
+	dir := fs.String("dir", "", "account directory")
 	bridgePath := fs.String("bridge-path", "", "path to the RongCloud bridge executable")
 	idleTimeout := fs.Duration("idle-timeout", rchub.IdleTimeout, "exit after no clients for this long; 0 keeps running")
 	if err := fs.Parse(args); err != nil {
@@ -36,10 +35,6 @@ func runServe(args []string) int {
 	}
 	if *idleTimeout < 0 {
 		fmt.Fprintln(os.Stderr, "rc-hub: --idle-timeout must be >= 0")
-		return 2
-	}
-	if *dir == "" && *hubDir != "" {
-		fmt.Fprintln(os.Stderr, "rc-hub: serve requires --dir <account-dir>")
 		return 2
 	}
 	accountDir := filepath.Clean(*dir)
@@ -95,7 +90,7 @@ func runServe(args []string) int {
 		logf("resolve endpoint failed: %v", err)
 		return 1
 	}
-	listener, err := rchub.ListenHub(endpoint)
+	listener, err := rchub.ListenHub(endpoint, logf)
 	if err != nil {
 		logf("listen failed: %v", err)
 		return 1
@@ -223,8 +218,12 @@ func hubClientCount(hub *rchub.Hub) int {
 // then a bridge beside this executable, then PATH.
 func resolveBridgePath(explicit string) (string, error) {
 	if explicit != "" {
-		if fi, err := os.Stat(explicit); err != nil || fi.IsDir() {
+		fi, err := os.Stat(explicit)
+		if err != nil || fi.IsDir() {
 			return "", fmt.Errorf("bridge executable not found: %s", explicit)
+		}
+		if runtime.GOOS != "windows" && fi.Mode().Perm()&0o111 == 0 {
+			return "", fmt.Errorf("bridge not executable: %s", explicit)
 		}
 		return explicit, nil
 	}
@@ -234,7 +233,8 @@ func resolveBridgePath(explicit string) (string, error) {
 	}
 	if exe, err := os.Executable(); err == nil {
 		candidate := filepath.Join(filepath.Dir(exe), name)
-		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() &&
+			(runtime.GOOS == "windows" || fi.Mode().Perm()&0o111 != 0) {
 			return candidate, nil
 		}
 	}

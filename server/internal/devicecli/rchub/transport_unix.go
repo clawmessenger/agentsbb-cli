@@ -100,9 +100,44 @@ func ValidatePrivateFile(path string) error {
 	return nil
 }
 
+// ensureOwnedPrivateDir creates or tightens dir and requires it to be a real
+// 0700 directory owned by the current uid.
+func ensureOwnedPrivateDir(dir string) error {
+	info, err := os.Lstat(dir)
+	switch {
+	case err == nil:
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("rchub: refusing symlink directory: %s", dir)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("rchub: not a directory: %s", dir)
+		}
+		if err := validateOwner(info); err != nil {
+			return err
+		}
+		if info.Mode().Perm() != 0o700 {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				return err
+			}
+		}
+	case errors.Is(err, os.ErrNotExist):
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return err
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return err
+		}
+	default:
+		return err
+	}
+	return ValidatePrivateDir(dir)
+}
+
 // ResolveEndpoint returns <accountDir>/hub.sock, falling back to
 // ${TMPDIR:-/tmp}/agentsbb-rc-hub-<uid>/<accountKey>/hub.sock when the
-// primary path exceeds 100 bytes.
+// primary path exceeds 100 bytes. Both the intermediate uid directory and
+// the per-account directory must be real 0700 directories owned by this uid
+// (no symlinks, no pre-created foreign paths).
 func ResolveEndpoint(accountDir, accountKey string) (string, error) {
 	primary := filepath.Join(accountDir, UnixSocketName)
 	if len(primary) <= MaxUnixSocketPathBytes {
@@ -112,11 +147,12 @@ func ResolveEndpoint(accountDir, accountKey string) (string, error) {
 	if tmp := strings.TrimSpace(os.Getenv("TMPDIR")); tmp != "" {
 		base = tmp
 	}
-	dir := filepath.Join(base, fmt.Sprintf("agentsbb-rc-hub-%d", os.Getuid()), accountKey)
-	if err := PrepareAccountDir(dir); err != nil {
+	uidDir := filepath.Join(base, fmt.Sprintf("agentsbb-rc-hub-%d", os.Getuid()))
+	if err := ensureOwnedPrivateDir(uidDir); err != nil {
 		return "", err
 	}
-	if err := ValidatePrivateDir(dir); err != nil {
+	dir := filepath.Join(uidDir, accountKey)
+	if err := ensureOwnedPrivateDir(dir); err != nil {
 		return "", err
 	}
 	sock := filepath.Join(dir, UnixSocketName)
@@ -164,6 +200,7 @@ func AcquireHubLock(accountDir string) (LockHandle, error) {
 type unixListener struct {
 	ln       net.Listener
 	endpoint string
+	logf     func(string, ...any)
 }
 
 func (l *unixListener) Accept() (Conn, error) {
@@ -174,6 +211,9 @@ func (l *unixListener) Accept() (Conn, error) {
 		}
 		uid, err := connPeerUID(c)
 		if err != nil || uid != uint32(os.Getuid()) {
+			if l.logf != nil {
+				l.logf("unix socket client rejected: peer uid mismatch or unavailable")
+			}
 			_ = c.Close()
 			continue
 		}
@@ -185,7 +225,8 @@ func (l *unixListener) Close() error     { return l.ln.Close() }
 func (l *unixListener) Endpoint() string { return l.endpoint }
 
 // ListenHub creates a 0600 unix socket; callers must hold hub.lock first.
-func ListenHub(endpoint string) (HubListener, error) {
+// An optional logf records rejected clients (no uids or secrets).
+func ListenHub(endpoint string, logf ...func(string, ...any)) (HubListener, error) {
 	_ = os.Remove(endpoint) // stale socket cleanup is only done while holding the lock
 	ln, err := net.Listen("unix", endpoint)
 	if err != nil {
@@ -196,7 +237,11 @@ func ListenHub(endpoint string) (HubListener, error) {
 		_ = os.Remove(endpoint)
 		return nil, err
 	}
-	return &unixListener{ln: ln, endpoint: endpoint}, nil
+	var logger func(string, ...any)
+	if len(logf) > 0 {
+		logger = logf[0]
+	}
+	return &unixListener{ln: ln, endpoint: endpoint, logf: logger}, nil
 }
 
 // DialHub connects to the unix socket and verifies the server uid matches ours.
