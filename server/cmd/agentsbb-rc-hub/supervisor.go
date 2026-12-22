@@ -23,9 +23,13 @@ const (
 	// unchanged when the variable is unset.
 	managedBridgeEnv = "AGENTSBB_BRIDGE_MANAGED=1"
 
+	// bridgeBackoffBase..bridgeBackoffMaxExp: 0.5s exponential doubling up to
+	// 30s, then 60s once and 120s cap with a log line per attempt (protocol
+	// §8.2 / §14.2 revision; final table to be confirmed by errata).
 	bridgeBackoffBase        = 500 * time.Millisecond
+	bridgeBackoffMaxExp      = 30 * time.Second
 	bridgeBackoffSteady      = 60 * time.Second
-	bridgeBackoffSteadyAfter = 5
+	bridgeBackoffSteadyAfter = 8
 	bridgeBackoffMax         = 2 * time.Minute
 )
 
@@ -41,10 +45,10 @@ var authErrorCodes = map[int]bool{
 var errSuperseded = errors.New("rchub: connect superseded")
 
 // bridgeSupervisor implements rchub.Bridge on top of the RongCloud sidecar
-// process. All sidecar RPCs (connect, send, disconnect) are serialized by opMu
-// so the hub actor and the supervisor's own single reconnect loop can never
-// issue two concurrent connects. The supervisor owns process lifecycle,
-// backoff with jitter, and process-tree cleanup.
+// process. All sidecar RPCs (connect, send, disconnect) are serialized by opSem
+// so the hub actor and the supervisor's own single reconnect worker can never
+// issue two concurrent RPCs. The supervisor owns process lifecycle, backoff
+// with jitter, and process-tree cleanup.
 type bridgeSupervisor struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -59,8 +63,9 @@ type bridgeSupervisor struct {
 	// jitter returns a factor in [0.8, 1.2]; nil uses math/rand.
 	jitter func() float64
 
-	// opMu serializes every sidecar RPC.
-	opMu sync.Mutex
+	// opSem (capacity 1) serializes every sidecar RPC; it is a channel so
+	// Close can give up waiting when a bridge RPC is hung.
+	opSem chan struct{}
 
 	mu         sync.Mutex
 	proc       *rongcloudbridge.Bridge
@@ -90,9 +95,13 @@ func newBridgeSupervisor(parent context.Context, bridgePath string, logf func(st
 		events:         make(chan rchub.BridgeEvent, 64),
 		messages:       make(chan rchub.BridgeMessage, 256),
 		connectTimeout: 15 * time.Second,
+		opSem:          make(chan struct{}, 1),
 		wake:           make(chan struct{}, 1),
 	}
 }
+
+func (s *bridgeSupervisor) lockOp()   { s.opSem <- struct{}{} }
+func (s *bridgeSupervisor) unlockOp() { <-s.opSem }
 
 func (s *bridgeSupervisor) signalWake() {
 	select {
@@ -112,6 +121,8 @@ func (s *bridgeSupervisor) customTypes() [][3]interface{} {
 	return out
 }
 
+func backoffWarn(attempt int) bool { return attempt >= bridgeBackoffSteadyAfter }
+
 func (s *bridgeSupervisor) jitterFactor() float64 {
 	if s.jitter != nil {
 		f := s.jitter()
@@ -126,21 +137,28 @@ func (s *bridgeSupervisor) jitterFactor() float64 {
 	return 0.8 + rand.Float64()*0.4
 }
 
-// backoffDelay implements protocol §8.2: 0.5s exponential doubling with
-// ±20% jitter, after 5 consecutive failures 60s then 120s cap, success resets
-// the attempt counter.
+// backoffDelay implements protocol §8.2/§14.2: 0.5s exponential doubling with
+// ±20% jitter up to 30s (attempts 1..7: 0.5/1/2/4/8/16/30s), then 60s once
+// (attempt 8) and 120s cap (attempt 9+) with a log line, reset on success.
 func (s *bridgeSupervisor) backoffDelay(attempt int) time.Duration {
 	if attempt < 1 {
 		attempt = 1
 	}
 	var base time.Duration
-	if attempt < bridgeBackoffSteadyAfter {
-		base = bridgeBackoffBase << (attempt - 1) // 0.5s, 1s, 2s, 4s
-	} else {
-		base = bridgeBackoffSteady
-		if attempt >= bridgeBackoffSteadyAfter+1 {
-			base = bridgeBackoffMax // 120s
+	switch {
+	case attempt < bridgeBackoffSteadyAfter:
+		base = bridgeBackoffBase << (attempt - 1)
+		if base > bridgeBackoffMaxExp {
+			base = bridgeBackoffMaxExp
 		}
+	case attempt == bridgeBackoffSteadyAfter:
+		base = bridgeBackoffSteady
+	default:
+		base = bridgeBackoffMax
+	}
+	if attempt >= bridgeBackoffSteadyAfter+1 {
+		// 120s tier has no jitter (protocol §14.2).
+		return bridgeBackoffMax
 	}
 	d := time.Duration(float64(base) * s.jitterFactor())
 	if d > bridgeBackoffMax {
@@ -171,8 +189,8 @@ func (s *bridgeSupervisor) Connect(ctx context.Context, creds rchub.Credentials)
 }
 
 func (s *bridgeSupervisor) connectWithGen(ctx context.Context, gen uint64, creds rchub.Credentials) error {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	s.lockOp()
+	defer s.unlockOp()
 	s.mu.Lock()
 	if s.closed || s.credGen != gen {
 		s.mu.Unlock()
@@ -247,8 +265,8 @@ func (s *bridgeSupervisor) SendMessageTo(ctx context.Context, conversationType i
 }
 
 func (s *bridgeSupervisor) send(ctx context.Context, fn func(*rongcloudbridge.Bridge) error) error {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	s.lockOp()
+	defer s.unlockOp()
 	s.mu.Lock()
 	if s.closed || s.proc == nil {
 		s.mu.Unlock()
@@ -272,7 +290,7 @@ func mapBridgeErr(err error) error {
 	return err
 }
 
-// ensureProc starts the sidecar if needed. Callers hold opMu.
+// ensureProc starts the sidecar if needed. Callers hold opSem.
 func (s *bridgeSupervisor) ensureProc() (*rongcloudbridge.Bridge, bool, error) {
 	s.mu.Lock()
 	if s.closed {
@@ -382,7 +400,7 @@ func (s *bridgeSupervisor) reconnectLoop() {
 		}
 		attempt++
 		delay := s.backoffDelay(attempt)
-		if attempt >= bridgeBackoffSteadyAfter {
+		if backoffWarn(attempt) {
 			s.logf("bridge reconnect attempt=%d backoff=%s", attempt, delay)
 		}
 		timer := time.NewTimer(delay)
@@ -457,9 +475,6 @@ func (s *bridgeSupervisor) handleConnectionEvent(ev rongcloudbridge.Event) {
 	case rchub.StateConnecting:
 		out.State = rchub.StateConnecting
 		out.Reason = rchub.ReasonReconnect
-	case rchub.ReasonDisconnect:
-		out.State = rchub.StateDisconnected
-		out.Reason = rchub.ReasonDisconnect
 	default:
 		return
 	}
@@ -567,10 +582,21 @@ func (s *bridgeSupervisor) Close() {
 	s.tree = nil
 	s.mu.Unlock()
 	s.cancel()
-	if proc != nil {
+	// Serialize the disconnect with any in-flight sidecar RPC. If an RPC is
+	// hung, skip graceful disconnect and kill the process tree instead.
+	acquired := false
+	select {
+	case s.opSem <- struct{}{}:
+		acquired = true
+	case <-time.After(time.Second):
+	}
+	if proc != nil && acquired {
 		dctx, dcancel := context.WithTimeout(context.Background(), time.Second)
 		_ = proc.Disconnect(dctx)
 		dcancel()
+	}
+	if acquired {
+		<-s.opSem
 	}
 	if tree != nil {
 		_ = tree.Kill()
