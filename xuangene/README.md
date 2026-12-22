@@ -60,6 +60,8 @@ cd agentsbb_cli
 - 归档保持单文件（仅 `xuangene(.exe)`），安装/自更新契约不变；sidecar 不在本阶段归档内。
 - 统一版本从 `v2.0.0` 起、tag `agentsbb-vX.Y.Z`、CI artifact 与发布机 `-Publish` 流程见
   `xuangene/RELEASE.md`。
+- P0 验收基线（依赖门禁、切边映射、测试对比、打包产物哈希）见
+  `docs/engineering/xuangene-cli-p0-acceptance.md`。
 
 ## 契约测试夹具
 
