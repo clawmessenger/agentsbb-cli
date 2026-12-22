@@ -1027,7 +1027,21 @@ func TestHubSendSerializationTimeoutAndErrors(t *testing.T) {
 		}
 	}
 	sendOne(c, 20)
+	resp, _, err := c.readResponse()
+	if err != nil {
+		t.Fatalf("read resp 20: %v", err)
+	}
+	if rid, ok := intField(resp["id"]); !ok || rid != 20 || resp["result"] == nil {
+		t.Fatalf("resp 20: %v", resp)
+	}
 	sendOne(c2, 21)
+	resp, _, err = c2.readResponse()
+	if err != nil {
+		t.Fatalf("read resp 21: %v", err)
+	}
+	if rid, ok := intField(resp["id"]); !ok || rid != 21 || resp["result"] == nil {
+		t.Fatalf("resp 21: %v", resp)
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) && len(fb.sendCalls()) < 4 {
 		time.Sleep(5 * time.Millisecond)
@@ -1038,11 +1052,16 @@ func TestHubSendSerializationTimeoutAndErrors(t *testing.T) {
 
 	// Non-connected state → bridge_unavailable without touching the bridge.
 	fb.events <- BridgeEvent{State: StateDisconnected, Reason: ReasonBridgeExit}
-	if _, err := c.readFrame(); err != nil {
-		t.Fatalf("read event c: %v", err)
-	}
-	if _, err := c2.readFrame(); err != nil {
-		t.Fatalf("read event c2: %v", err)
+	for i, cl := range []*tbClient{c, c2} {
+		f, err := cl.readFrame()
+		if err != nil {
+			t.Fatalf("read disconnected event c%d: %v", i+1, err)
+		}
+		ev := f["event"]
+		params, _ := f["params"].(map[string]any)
+		if ev != EventConnection || params == nil || params["state"] != StateDisconnected {
+			t.Fatalf("c%d frame=%v, want disconnected connection event", i+1, f)
+		}
 	}
 	resp, _ = tbSendAndRead(t, c, map[string]any{"id": 30, "method": MethodSendPrivate, "params": map[string]any{
 		"toUserId": "u_2002", "objectName": "RC:TxtMsg", "content": `{"content":"hi"}`,
