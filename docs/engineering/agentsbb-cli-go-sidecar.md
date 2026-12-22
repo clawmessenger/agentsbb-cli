@@ -260,6 +260,15 @@
 - HTTP 通道（register/pair/heartbeat/control/文件上传）契约不变，仍用
   node_id + device credential 标识设备；路由元数据只走 IM 消息 body。
 
+## rc-hub（共享融云侧车 Hub，S2/S3）
+
+- 契约见 `docs/engineering/rc-hub-protocol.md`（v1）。实现：协议引擎 `server/internal/devicecli/rchub`（纯逻辑，`Bridge` 注入）；平台 IPC/CLI `server/cmd/agentsbb-rc-hub`（serve/status/stop/--version，exit 0/1/2/3）。
+- 安全默认：账号目录与 Unix 超长回退中间目录 owner=当前 uid + 0700（拒 symlink）；`hub.sock` 0600；`hub.token`/`hub.json` 0600 原子写；Windows named pipe 仅当前用户 SID DACL，连接用 `GetNamedPipeClientProcessId` + 进程 TokenUser SID 比对（fail-closed；go-winio DialPipe 用 SECURITY_ANONYMOUS 无法 ImpersonateNamedPipeClient）；Unix 用 `SO_PEERCRED`。
+- 桥进程：`agentsbb-rc-hub` 拉起 `rongcloudbridge` sidecar 时设置 `AGENTSBB_BRIDGE_MANAGED=1`，关闭 sidecar 自带重连，由 hub 独占连接生命周期与退避（0.5s→1/2/4s，第 5 次起 60s，第 6 次起 120s 上限，±20% jitter，成功清零；`reconnect`/`bridge_exit`/`disconnect`/`token_refresh` 语义按协议）；所有 sidecar RPC 经 supervisor `opMu` 串行；connect 受 `connectTimeout`（15s）约束。进程树回收：Unix `Setpgid`+`kill -pgid`（Linux 带 `Pdeathsig`），Windows Job Object `KILL_ON_JOB_CLOSE`。
+- `hub.log`：JSON-lines，10 MiB × 3 轮转，0600，凭据/长串脱敏；`status`/日志不输出 token/appKey/content。
+- bridge `connect` 失败鉴权分类：结构化错误码（当前 20005/31003/30003，码表待 S4 真机实测收敛）优先；文本正则仅无 code 时 fallback；未知非零 code → disconnected/reconnect。
+- 状态：S3a（sidecar `customTypes`）已合 main；S2a（协议引擎）已合 main；S2b（平台/CLI/监督进程）在 PR #10（draft，待人工跨用户证据）；S3b（agentsbb attach）待开工。
+
 ## xuangene CLI ↔ agentsbb_cli 协作章节
 
 - `xuangene/` 是独立 Go module（module path `github.com/xuangene/xuangene/server`），
