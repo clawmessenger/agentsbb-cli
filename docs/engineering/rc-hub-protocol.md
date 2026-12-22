@@ -56,7 +56,7 @@
 ### 2.4 二进制查找顺序
 
 - hub 可执行：`--hub-path` / `AGENTSBB_RC_HUB_PATH`（xuangene：`--hub-path` / `XUANGENE_RC_HUB_PATH`）> 客户端可执行同目录 > `PATH`。
-- bridge 可执行：`--bridge-path` / `AGENTSBB_BRIDGE_PATH`（xuangene：`--bridge-path` / `XUANGENE_BRIDGE_PATH`）> 同目录 > hub 内嵌（仅 agentsbb 旧 sidecar 路径；`agentsbb-rc-hub` 本体不内嵌 bridge）。客户端拉起 hub 时把解析到的 bridge 路径通过 `--bridge-path` 传给 hub；hub 也按 `--bridge-path` > hub 可执行同目录 > `PATH` 回退。
+- bridge 可执行：客户端侧解析顺序 `--bridge-path` / `AGENTSBB_BRIDGE_PATH`（xuangene：`--bridge-path` / `XUANGENE_BRIDGE_PATH`）> hub 可执行同目录 > `PATH`；`agentsbb` 旧每进程 sidecar 回退路径仍可使用自身内嵌 bridge，`agentsbb-rc-hub` 本体不内嵌 bridge。客户端拉起 hub 时把解析到的 bridge 路径通过 `--bridge-path` 传给 hub；hub 侧 `--bridge-path` 为可选参数，自身解析顺序相同（`--bridge-path` > hub 可执行同目录 > `PATH`），启动时解析不到可执行 bridge → exit 2（见 §8.2）。
 - 找不到 hub 或 bridge：不进入共享路径，按降级 reason 处理（见 §8）；不塞入不可用文件/不半启动。
 
 ## 3. 传输与帧
@@ -78,7 +78,7 @@
 
 ## 4. 握手（hello）
 
-连接建立后客户端第一帧**必须**是 `hello` 请求；握手总超时 5s（hub 侧 5s 未完成认证则关闭；客户端 attach 单次预算 2s，见 §8）。
+连接建立后客户端第一帧**必须**是 `hello` 请求（长连接）或 `control` 请求（短连接本地控制，§6.2）；握手总超时 5s（hub 侧 5s 未完成认证则关闭；客户端 attach 单次预算 2s，见 §8）。
 
 ```json
 {"id":1,"method":"hello","params":{
@@ -101,7 +101,7 @@
 
 1. 帧大小/JSON/对象/`id` 形状非法 → `invalid_params`，关闭。
 2. 已认证连接再次收到 `hello` → `duplicate_hello`，关闭。
-3. 未认证且 `method != "hello"` → `auth_required`，关闭（不暴露方法是否存在）。
+3. 未认证且 `method` 既不是 `"hello"` 也不是 `"control"` → `auth_required`，关闭（不暴露方法是否存在）；`control` 走 §6.2，不进入 hello 流程。
 4. hub 正在启动/排空/停止中 → `hub_busy`，关闭（客户端重试 attach）。
 5. 认证失败限速已触发 → `rate_limited`，关闭。
 6. `protocolVersion` 缺失/非整数 → `invalid_params`；整数但不等于 1 → `protocol_mismatch`，`data:{protocolVersion:<客户端请求值>, hubVersion:"<hub 版本>", supportedProtocolVersion:1}`，关闭。
@@ -109,10 +109,16 @@
 8. 由 `appKey`+`userId` 计算的 `accountKey` 与 hub 账号目录 `accountKey` 不一致 → `account_mismatch`，关闭。
 9. `auth` 与 hub 内存 `hub.token` 常量时间比较不相等 → `unauthorized`，关闭。
 10. `subscribe` 含白名单外类型 → `invalid_params`，关闭。
-11. hub 已有当前融云 token 且 `token` 与之不同 → `token_mismatch`，关闭（不覆盖、不互踢；提示客户端刷新后重试）。hub 尚无当前 token 时采纳本次 `token` 为当前 token。
+11. `token` 与 hub 当前融云 token 的关系（状态门控；v1 不返回 `token_mismatch`）：
+    - hub 尚无当前 token（首次认证）：采纳本次 `token` 为当前 token。
+    - 已有当前 token 且相等：继续。
+    - 已有当前 token 且不同：
+      - 当前 `connectionState` 为 `connected` 或 `connecting`（含普通启动/重连/token 刷新进行中）：**接受 hello、保留当前 token**（不覆盖、不触发重连、不影响已建连接），计数 `helloTokenKept` 并写脱敏日志提示；hello 响应按实际 state 返回。
+      - 当前 `connectionState` 为 `auth_failed` 或 `disconnected`：**采纳新 token**（替换内存当前 token），按 §6.1 `updateToken` 新值语义触发一次受控重连（先 `disconnect` 再 `connect`，同一 bridge、禁止双连接），计数 `tokenAdopted`，hello 响应 `connectionState:"connecting"`，随后按状态变化广播 `connection` 事件。
+    - 该门控防止受控轮换后「hub 守旧 token 反复 `auth_failed`、新客户端带新 token 又 attach 不进」的死锁。
 12. 通过 → 注册客户端（上限 64，超限 → `rate_limited`，关闭）。
 
-认证失败限速：同一 hub 对 `unauthorized`/`account_mismatch`/`token_mismatch` 60s 窗口内累计 5 次后，随后 60s 内新握手直接回 `rate_limited` 并关闭；成功认证清零计数。限速不改变其它客户端已建立连接。
+认证失败限速：同一 hub 对 hello 的 `unauthorized`/`account_mismatch` 与 control 的 `unauthorized`，60s 窗口内累计 5 次后，随后 60s 内新 hello/control 直接回 `rate_limited` 并关闭；成功认证（hello 成功或 control 鉴权通过）清零计数。限速不改变其它客户端已建立连接。
 
 ### 4.2 成功响应与连接快照
 
@@ -123,6 +129,7 @@
 - `connectionState` 取值：`connected` | `connecting` | `disconnected` | `auth_failed`。
 - 认证通过后**立即**返回该响应（不等 bridge 连上）；随后**立即补发一次当前 `connection` 事件快照**（与响应中 state 相同，含 reason/code/at，connected 含 `selfUserId`）。需要“连接就绪”语义的客户端在自身 attach 超时内继续等 `connection.state == "connected"`。
 - 首个认证客户端触发 bridge 启动/连接（若尚未运行）；后续客户端只复用。
+- token 门控（§4.1 第 11 步）不改变响应形状：保留当前 token 时 `connectionState` 为实际状态；采纳新 token 触发受控重连时为 `connecting`。`control` 通道不建立认证会话、不返回该响应（§6.2）。
 
 ## 5. 事件（hub → 客户端）
 
@@ -161,7 +168,7 @@
 
 ## 6. 请求方法与结果（客户端 → hub）
 
-已认证连接上可发；未知方法回 `unsupported_method` 且**不关闭**。每客户端单次 RPC 超时 10s；参数错误回 `invalid_params` 不关闭。不存在 `connect`/`disconnect`/`sendMessage`/任意 bridge RPC 透传（`connect`/`disconnect` 只归 hub 管理；bridge 内部方法名 `sendMessage` 不出现在本协议）。
+已认证连接上可发；未知方法回 `unsupported_method` 且**不关闭**。每客户端单次 RPC 超时 10s；参数错误回 `invalid_params` 不关闭。不存在 `connect`/`disconnect`/`sendMessage`/任意 bridge RPC 透传（`connect`/`disconnect` 只归 hub 管理；bridge 内部方法名 `sendMessage` 不出现在本协议）。`control` 是唯一未认证控制方法，见 §6.2，不属本表白名单。
 
 | method | params | result | 说明 |
 |---|---|---|---|
@@ -185,6 +192,21 @@
   - 同 token（= 当前 token）：视为一次受控重试——若当前无进行中的连接尝试，则发起一次 `connect`（必要时先 `disconnect`）并返回 `{"ok":true,"changed":false,"connectionState":"connecting"}`；若该 token 的连接尝试已在进行中，则幂等返回 `{"ok":true,"changed":false,"connectionState":"connecting"}`，不重复发起。
   - 并发调用：逐帧串行处理，最后到达者生效；每次返回基于处理该帧时点；不得产生两个并行 connect/双连接。
 - xuangene 防死循环（与 server A1.3 一致）：收到 `auth_failed` 后单飞重新取 `/api/kf/im/token`，调用 `updateToken`；若同 token 重试仍失败（再次 `auth_failed`）→ 停止并降级 `token_rejected`（纯轮询），不再循环刷新。agentsbb 侧沿用既有 `ConnectTransport` 语义（unified account 不按 nodeId 刷新，只重试同 token；空 token 先 `RefreshToken`），attach 客户端把取得的 token 通过 hello/updateToken 交给 hub，hub **不调用**任何 server API 取 token。
+
+### 6.2 本地控制通道 `control`（status / stop，免融云凭据）
+
+`agentsbb-rc-hub status --output json` 与 `stop`（含更新器 `stop --all`）拿不到融云 `appKey/userId/token`，走仅凭 `hub.token` 的短连接控制帧；同 OS 用户校验仍由传输层（§2.3）保证。
+
+```json
+{"id":30,"method":"control","params":{"auth":"<hub.token>","op":"status"}}
+```
+
+- 仅允许在**未认证**连接上发送（可连续发 control 帧，客户端取到结果即关闭）；已认证连接发送 `control` 按未列入 RPC 白名单回 `unsupported_method`（不关闭）。
+- 校验顺序：帧/`id` 形状非法 → `invalid_params` 关闭；认证失败限速已触发 → `rate_limited` 关闭；`params` 非对象、`auth` 非空字符串缺失/类型错、`op` 非空字符串缺失/类型错 → `invalid_params` 关闭；`auth` 与 hub 内存 `hub.token` 常量时间比较不相等 → `unauthorized` 关闭并计入 §4.1 认证失败限速（成功 control 鉴权清零限速计数）；`op` 不在 `{status,shutdown}` → `unsupported_method`（不关闭）。
+- `op:"status"`：`result` 为 §8.3 的完整 status JSON（`running:true` + §8.3 全部字段；不含 token/appKey/凭据）；不建立认证会话、不接收事件；客户端打印后关闭。
+- `op:"shutdown"`：先尽力发送 `{"id":<id>,"result":{"ok":true}}`，随后优雅停止：`disconnect` bridge → 回收 bridge 子进程（Job Object/进程组）→ 删除 `hub.json`/socket → 释放锁 → exit 0；排空期间新 hello 回 `hub_busy`（关闭）；并发 shutdown 幂等。
+- CLI 行为：`status --dir <dir> --output json` 经 control status 取 JSON 打印；hub 未运行（无持锁 hub/控制连接不可达）本地输出 `{"running":false}` exit 0；hub 在跑但 control 失败 exit 1；参数错误 2。`stop --dir <account-dir>` 经 control shutdown（超时 5s，`controlStopTimeoutMs`），未运行也 exit 0（幂等）；`stop --all` 枚举 hub 根目录（`--hub-dir`/`RC_HUB_DIR` 或平台默认根目录）下账号目录，跳过非 hub 目录，逐账号 5s 超时、超时/失败记 warning 继续，最终 exit 0；参数错误 2。
+- 控制帧与 hello 共用认证失败限速（§4.1）；失败与成功日志均脱敏。
 
 ## 7. 类型注册与订阅白名单
 
@@ -218,11 +240,11 @@
 
 ### 8.2 hub 生命周期
 
-- `serve --dir <account-dir> --bridge-path <path> [--idle-timeout 60s]`：`--dir` 基名必须是 16 位小写 hex 的 `accountKey`（否则 exit 2）；`--bridge-path` 必填且可执行（缺失 exit 2，运行期无法启动 exit 1）；`--idle-timeout` 默认 60s，0 = 常驻。
+- `serve --dir <account-dir> [--bridge-path <path>] [--idle-timeout 60s]`：`--dir` 基名必须是 16 位小写 hex 的 `accountKey`（否则 exit 2）；`--bridge-path` 可选，解析顺序 `--bridge-path` > hub 可执行同目录 > `PATH`（客户端仍传入自身解析到的路径，见 §2.4），启动时解析不到可执行 bridge → exit 2；运行期 bridge 无法启动/崩溃按退避重启并计 `bridgeRestarts`，不退出；`--idle-timeout` 默认 60s，0 = 常驻。
 - 持锁后清理 stale socket/`hub.json`，生成轮换 `hub.token`，开始监听（此时 bridge 尚未启动）；首个认证 hello 采纳 token 并启动唯一 bridge；bridge 崩溃/断连/鉴权失败由 hub 自行退避重连（0.5s→30s+jitter，升级上限 2 分钟）并广播 `connection`；hub 不因 bridge 失败退出。
 - 末客户端断开后保持 `--idle-timeout`（默认 60s）；期间新客户端 attach 取消退出；到期 `disconnect` bridge、回收 bridge 子进程（Windows Job Object / Unix 进程组）、删除 `hub.json`/socket、释放锁退出，无残留子进程。
-- `stop --dir <account-dir> | --all`：`--all` 停当前 OS 用户 hub 根目录下全部账号 hub；优雅停止（先停 bridge 再退出清文件）；未找到 hub 也返回 0（幂等）；参数错误 2；一般错误 1。
-- `status --dir <dir> --output json`：运行中输出 JSON（不包含 token/appKey/凭据）并 exit 0；未运行输出 `{"running":false}` 并 exit 0；参数错误 2；其他错误 1。
+- `stop --dir <account-dir> | --all`：经 §6.2 control shutdown（每账号超时 5s）；`--all` 停当前 OS 用户 hub 根目录（`--hub-dir`/`RC_HUB_DIR` 或平台默认根目录）下全部账号 hub，跳过非 hub 目录；未运行/超时/失败（记 warning）继续，幂等 exit 0；参数错误 2。
+- `status --dir <dir> --output json`：经 §6.2 control status 取 §8.3 JSON（不含 token/appKey/凭据）并 exit 0；未运行本地输出 `{"running":false}` 并 exit 0；hub 在跑但 control 失败 exit 1；参数错误 2。
 - exit code：0 成功/正常退出；1 一般错误；2 参数错误；3 锁被其他 hub 占用（对应 `hub_busy`）。
 - 就绪判据：客户端 connect + `hello` 成功（`hub.json` 存在仅作提示，不作为就绪依据）。
 - 升级：更新器先 `agentsbb-rc-hub stop --all`（当前用户全部 hub）再替换二进制/归档，随后由客户端按需拉起新 hub；`protocol_mismatch` 显式报错并降级（不自动杀 hub）；两产品同 tag 升级，旧 agentsbb（每进程 sidecar）无法可靠探测，靠发布说明/运维清单，日志尽力提示。
@@ -250,7 +272,9 @@
     "rpcTotal": 7,
     "rpcErrors": 1,
     "bridgeRestarts": 0,
-    "authFailures": 0
+    "authFailures": 0,
+    "helloTokenKept": 0,
+    "tokenAdopted": 0
   }
 }
 ```
@@ -269,39 +293,38 @@
 - 握手超时 5s；单客户端 RPC 超时 10s；idle 退出 60s；认证失败限速见 §4.1。
 - 帧上限 1 MiB；`content` ≤ 256 KiB（262144 UTF-8 字节）；订阅 ≤ 64 项、每项 ≤ 64 字符；`id` ≤ 2^53-1。
 - 日志/`status`/错误响应/`hub.json`/argv 均不得含融云 token、appKey、原始 content、hub token（日志 user 标识需掩码，例如仅保留末 4 位时标 `****`）。
-- 握手失败（`unauthorized`/`account_mismatch`/`token_mismatch`）限速与连接数上限防止本机暴力尝试/资源耗尽。
+- 握手/控制鉴权失败（`unauthorized`/`account_mismatch`）限速与连接数上限防止本机暴力尝试/资源耗尽；`control` 仅凭 `hub.token`，但同受 OS 同用户校验与常量时间比较保护。
 
-## 10. 错误码（v1 全量 15 个）
+## 10. 错误码（v1 全量 14 个）
 
-v6 §4.6 初始 12 个 + §13.2 追加 3 个：`auth_required`、`duplicate_hello`、`hub_busy`。
+v6 §4.6 初始 12 个，其中 `token_mismatch` 在 S1 评审修订中移除（改为 §4.1 第 11 步状态门控，v1 不再返回），再 + §13.2 追加 3 个：`auth_required`、`duplicate_hello`、`hub_busy` = 14 个。
 
 | code | 何时 | 是否关闭连接 | 备注/`data` |
 |---|---|---|---|
-| `unauthorized` | hello `auth` 错误/缺失校验失败 | 是 | 不泄露细节；计入失败限速 |
+| `unauthorized` | hello/control `auth` 错误/缺失校验失败 | 是 | 不泄露细节；计入失败限速 |
 | `protocol_mismatch` | hello `protocolVersion` 主版本 ≠ 1 | 是 | `data:{protocolVersion, hubVersion, supportedProtocolVersion}` |
-| `account_mismatch` | appKey+userId 计算的 accountKey ≠ hub 账号 / updateToken 账号不符 | 是（hello）/否（updateToken） | |
-| `token_mismatch` | hello 的融云 token 与 hub 当前 token 不同 | 是 | 不覆盖当前 token |
-| `unsupported_method` | 未知 RPC 方法 | 否 | 不提供 bridge 透传 |
-| `invalid_params` | 帧结构/字段类型/长度非法、非法 JSON、未知订阅、content 非 JSON 对象/超限、updateToken 当前状态不允许/空 token、id 非法/重复 | 非法 JSON 与 hello 阶段负向为是；RPC 阶段为否 | 非法 JSON 用此码；关闭规则见 §4.1/§3 |
+| `account_mismatch` | appKey+userId 计算的 accountKey ≠ hub 账号 / updateToken 账号不符 | 是（hello/control）/否（updateToken） | |
+| `unsupported_method` | 未知 RPC 方法、control 未知 op、已认证连接发 control | 否 | 不提供 bridge 透传 |
+| `invalid_params` | 帧结构/字段类型/长度非法、非法 JSON、未知订阅、content 非 JSON 对象/超限、updateToken 当前状态不允许/空 token、id 非法/重复、control 参数畸形 | 非法 JSON 与 hello/control 负向为是；RPC 阶段为否 | 非法 JSON 用此码；关闭规则见 §4.1/§3/§6.2 |
 | `frame_too_large` | 单帧 > 1,048,576 字节 | 是（尽力回错误后关闭） | |
 | `bridge_unavailable` | 发送/连接操作时 bridge 未运行/未连接 | 否 | 可重试/等待 connection 事件 |
 | `bridge_timeout` | bridge RPC 10s 未响应 | 否 | |
-| `rate_limited` | 认证失败限速、客户端数超限、RPC/发送队列限速 | 握手阶段为是；RPC 阶段为否 | |
+| `rate_limited` | 认证失败限速、客户端数超限、RPC/发送队列限速 | 握手/control 阶段为是；RPC 阶段为否 | |
 | `slow_client` | 客户端消费过慢导致队列超限 | 是（尽力回错误后关闭） | 计数 `eventsDroppedSlow` |
 | `internal` | hub 内部错误、bridge 返回错误/响应畸形 | 否 | message 脱敏 |
-| `auth_required` | 未认证连接发送非 `hello` 方法 | 是 | |
+| `auth_required` | 未认证连接发送 `hello`/`control` 以外方法 | 是 | |
 | `duplicate_hello` | 已认证连接再次发 `hello` | 是 | |
 | `hub_busy` | hub 启动/排空中拒接，或 serve 抢锁失败（CLI exit 3） | 握手阶段为是 | 客户端重试 attach |
 
-- 负向 hello（任何 hello 失败）与非法 JSON/超大帧：错误帧尽力发送后关闭；未知方法/参数错误/业务失败不关闭，除非上表明确为“是”。
-- 响应错误帧不泄漏 token/appKey；`protocol_mismatch` 的 `data` 字段固定。
+- 负向 hello（任何 hello 失败）、负向 control（`invalid_params`/`unauthorized`/`rate_limited`）与非法 JSON/超大帧：错误帧尽力发送后关闭；未知方法/参数错误/业务失败不关闭，除非上表明确为“是”。
+- 响应错误帧不泄漏 token/appKey；`protocol_mismatch` 的 `data` 字段固定。`token_mismatch` 仅作为 v1 保留名（不返回）。
 
 ## 11. 机器可读契约与校验
 
-- `docs/engineering/testdata/rc-hub/spec.json`：协议版本、错误码清单、订阅白名单、二进制名、上限/超时常量。
-- `docs/engineering/testdata/rc-hub/fixtures.json`：`vectors`（accountKey）、`hello`（正/负向 + hub 上下文 + 期望）、`rpc`（各方法 + 期望 + 状态门控）、`responses`（响应帧样本）、`events`（message/connection 样本）、`errors`（15 个错误码帧样本）、`status`、`hub_json`、`raw_frames`（非法 JSON/超限帧合成用例）。
+- `docs/engineering/testdata/rc-hub/spec.json`：协议版本、错误码清单（14）、订阅白名单、二进制名、控制 op、上限/超时常量。
+- `docs/engineering/testdata/rc-hub/fixtures.json`：`vectors`（accountKey）、`hello`（正/负向 + token 门控保留/采纳 + hub 上下文 + 期望）、`rpc`（各方法 + 期望 + 状态门控）、`control`（status/shutdown/负向）、`responses`（响应帧样本含 control）、`events`（message/connection 样本）、`errors`（14 个错误码帧样本）、`status`、`hub_json`、`raw_frames`（非法 JSON/超限帧合成用例）。
 - 校验测试：`cd server && go test ./internal/devicecli/rchub`（测试内实现协议校验器并与文档、spec、fixtures 交叉校验；`-race` 兼容）。
-- CI：`.github/workflows/rc-hub-ci.yml`（ubuntu-latest 带 `-race` + windows-latest，双平台跑上述测试、`go vet`、`gofmt`；S2 起新增真实 hub 管道/跨模块契约测试，跨 OS 用户 ACL 拒绝用真机人工证据补足）。
+- CI：`.github/workflows/rc-hub-ci.yml`（ubuntu-latest 带 `-race` + windows-latest，双平台跑 rchub + rongcloudbridge Go 测试、`go vet`、`gofmt`；paths 覆盖 `server/internal/devicecli/rchub/**`、`server/internal/devicecli/rongcloudbridge/**`、`server/cmd/agentsbb-rc-hub/**`、`packages/agentsbb-sidecar/**`、协议文档/fixtures/workflow；S3 起接入 TS bridge `build:bridge` 验证与真实 hub 管道/跨模块契约测试，跨 OS 用户 ACL 拒绝用真机人工证据补足）。
 
 ## 12. POC 增项（S4 / 小爱 A1.3 依赖）
 
@@ -312,7 +335,7 @@ v6 §4.6 初始 12 个 + §13.2 追加 3 个：`auth_required`、`duplicate_hell
 4. **共享连接观测**：同机 agentsbb N agent + xuangene daemon 仅 1 个 bridge；`xuangene_team` 不到 agentsbb 客户端；回显/去重/会话队列与旧 sidecar 对比等价。
 5. 其余按 v6 §11.7（session/init 幂等、REST publish 字段、离线补投、重复 UID、连通延迟/内存基线、断网 1h 重连、跨机多设备槽位/同步）。
 
-## 13. v6 §13.3 / §14 回填（建议由架构师合入 v6；multica 仓库按隔离约定未改）
+## 13. v6 §13.3 / §14 回填（已同步 v6 §13.4/§14；multica 仅改设计文档）
 
 - §14 第 1 项（hub 形态）：已定——独立 `agentsbb-rc-hub[.exe]`，agentsbb module 唯一实现；`agentsbb` 内嵌 bridge 仅用于旧 sidecar 回退路径，hub 不内嵌；归档/安装目录同放 `agentsbb-rc-hub` + `agentsbb-rongcloud-bridge`；见本文件 §2.4。
 - §14 第 2 项（Windows/Unix IPC）：已定——`go-winio` + `x/sys/unix`（批准）；见 §2.3/§9。
@@ -320,7 +343,7 @@ v6 §4.6 初始 12 个 + §13.2 追加 3 个：`auth_required`、`duplicate_hell
 - §14 第 4 项（loop.go 对齐与订阅集合）：已定——见 §5.1/§7（11 项并集注册；agentsbb 订阅 10 项，xuangene 订阅 `xuangene_team`）。
 - §14 第 5/6 项（SLO/控台）：仍待用户/运维输入，不阻塞 S1/S2；POC 增项见 §12。
 - 平台/CI/依赖/归档/开关/CLI/错误码/生命周期等按 v6 §13.1–13.2 执行；bridge 6 平台可行性结论：现有 `build-exe.mjs` 为宿主平台原生 Node SEA 构建（不可交叉编译），故 windows-amd64、linux-amd64、linux-arm64、darwin-arm64 4 平台可产 bridge（与 agentsbb release 4 平台一致）；xuangene 归档其余 2 平台（windows-arm64、darwin-amd64）只放 xuangene CLI，不放 hub/bridge，manifest 标 `rc_hub: unavailable`，CLI 纯轮询。xuangene-release 需增加原生平台构建 job（生成 bridge/hub）与 package 聚合；hub 可由 server module 交叉编译（CGO=0）。
-- 错误码数量更正：v6 §4.6 初始为 12 个（非 11），+3 追加 = 15 个（见 §10）。
+- 错误码数量与修订：v6 §4.6 初始 12 个（非 11）；S1 评审移除 `token_mismatch`（改状态门控，v1 不返回）并 +3 追加 = 14 个（见 §10）；另新增 §6.2 本地控制通道（仅凭 `hub.token` 的 status/shutdown）、`--bridge-path` 可选解析（§2.4/§8.2）、`helloTokenKept`/`tokenAdopted` 计数。
 
 ---
 

@@ -49,11 +49,15 @@
     "sendMessageTo",
     "updateToken"
   ],
+  "controlMethod": "control",
+  "controlOps": [
+    "status",
+    "shutdown"
+  ],
   "errorCodes": [
     "unauthorized",
     "protocol_mismatch",
     "account_mismatch",
-    "token_mismatch",
     "unsupported_method",
     "invalid_params",
     "frame_too_large",
@@ -91,6 +95,7 @@
     "attachTimeoutMs": 2000,
     "ensureTimeoutMs": 10000,
     "rpcTimeoutMs": 10000,
+    "controlStopTimeoutMs": 5000,
     "idleTimeoutSec": 60,
     "clientsMax": 64,
     "eventQueueMax": 512,

@@ -36,6 +36,8 @@ type specDoc struct {
 	AgentsbbSubscriptions []string          `json:"agentsbbSubscriptions"`
 	XuangeneSubscriptions []string          `json:"xuangeneSubscriptions"`
 	RPCMethods            []string          `json:"rpcMethods"`
+	ControlMethod         string            `json:"controlMethod"`
+	ControlOps            []string          `json:"controlOps"`
 	ErrorCodes            []string          `json:"errorCodes"`
 	ConnectionStates      []string          `json:"connectionStates"`
 	DegradeReasons        []string          `json:"degradeReasons"`
@@ -84,6 +86,13 @@ type rpcCase struct {
 	Expect    expectCase      `json:"expect"`
 }
 
+type controlCase struct {
+	Name   string          `json:"name"`
+	Hub    hubCtx          `json:"hub"`
+	Frame  json.RawMessage `json:"frame"`
+	Expect expectCase      `json:"expect"`
+}
+
 type rawFrameCase struct {
 	Name      string         `json:"name"`
 	Raw       string         `json:"raw"`
@@ -115,6 +124,7 @@ type fixtureDoc struct {
 	Vectors         []vectorCase               `json:"vectors"`
 	Hello           []helloCase                `json:"hello"`
 	RPC             []rpcCase                  `json:"rpc"`
+	Control         []controlCase              `json:"control"`
 	RawFrames       []rawFrameCase             `json:"raw_frames"`
 	Responses       map[string]json.RawMessage `json:"responses"`
 	Events          []fixtureEvent             `json:"events"`
@@ -329,10 +339,64 @@ func validateHello(frame map[string]any, ctx hubCtx, spec specDoc, allowed map[s
 			return errOut("invalid_params", true)
 		}
 	}
+	connState := ctx.State
 	if ctx.HasCurrentToken && token != ctx.CurrentToken {
-		return errOut("token_mismatch", true)
+		if ctx.State == "auth_failed" || ctx.State == "disconnected" {
+			connState = "connecting"
+		}
 	}
-	return outcome{Code: ""}
+	if connState == "" {
+		connState = "connecting"
+	}
+	return outcome{
+		Code: "",
+		Result: map[string]any{
+			"protocolVersion": spec.ProtocolVersion,
+			"hubVersion":      ctx.HubVersion,
+			"userId":          userID,
+			"connectionState": connState,
+		},
+		HasRes: true,
+	}
+}
+
+func validateControl(frame map[string]any, ctx hubCtx, spec specDoc, ops map[string]bool) outcome {
+	if !isRequestShape(frame) {
+		return errOut("invalid_params", true)
+	}
+	id, ok := intField(frame["id"])
+	if !ok || id < 1 || id > spec.Limits["idMax"] {
+		return errOut("invalid_params", true)
+	}
+	method, ok := strField(frame["method"])
+	if !ok || method != "control" {
+		return errOut("invalid_params", true)
+	}
+	if ctx.AuthenticatedBefore {
+		return errOut("unsupported_method", false)
+	}
+	if ctx.RateLimited {
+		return errOut("rate_limited", true)
+	}
+	params, ok := objField(frame["params"])
+	if !ok {
+		return errOut("invalid_params", true)
+	}
+	auth, ok := strField(params["auth"])
+	if !ok || auth == "" {
+		return errOut("invalid_params", true)
+	}
+	op, ok := strField(params["op"])
+	if !ok || op == "" {
+		return errOut("invalid_params", true)
+	}
+	if subtle.ConstantTimeCompare([]byte(auth), []byte(ctx.HubToken)) != 1 {
+		return errOut("unauthorized", true)
+	}
+	if !ops[op] {
+		return errOut("unsupported_method", false)
+	}
+	return outcome{Code: "", Result: map[string]any{"ok": true}, HasRes: true}
 }
 
 func validJSONObjectContent(s string, maxBytes int) bool {
@@ -524,8 +588,11 @@ func TestSpecFrozenConstants(t *testing.T) {
 	if !reflect.DeepEqual(spec.RPCMethods, []string{"ping", "sendPrivate", "sendMessageTo", "updateToken"}) {
 		t.Fatalf("rpcMethods drift: %v", spec.RPCMethods)
 	}
+	if spec.ControlMethod != "control" || !reflect.DeepEqual(spec.ControlOps, []string{"status", "shutdown"}) {
+		t.Fatalf("control method/ops drift: %q %v", spec.ControlMethod, spec.ControlOps)
+	}
 	wantErrors := []string{
-		"unauthorized", "protocol_mismatch", "account_mismatch", "token_mismatch",
+		"unauthorized", "protocol_mismatch", "account_mismatch",
 		"unsupported_method", "invalid_params", "frame_too_large", "bridge_unavailable",
 		"bridge_timeout", "rate_limited", "slow_client", "internal",
 		"auth_required", "duplicate_hello", "hub_busy",
@@ -546,7 +613,7 @@ func TestSpecFrozenConstants(t *testing.T) {
 		"frameMaxBytes": 1048576, "contentMaxBytes": 262144,
 		"subscribeMaxItems": 64, "subscribeItemMaxChars": 64,
 		"handshakeTimeoutMs": 5000, "attachTimeoutMs": 2000, "ensureTimeoutMs": 10000,
-		"rpcTimeoutMs": 10000, "idleTimeoutSec": 60,
+		"rpcTimeoutMs": 10000, "controlStopTimeoutMs": 5000, "idleTimeoutSec": 60,
 		"clientsMax": 64, "eventQueueMax": 512, "sendQueueMax": 32,
 		"idMax": 9007199254740991, "toUserIdMaxChars": 128, "targetIdMaxChars": 128, "clientFieldMaxChars": 64,
 	}
@@ -593,6 +660,8 @@ func TestProtocolDocumentContainsFrozenContract(t *testing.T) {
 	needles := append([]string{}, spec.ErrorCodes...)
 	needles = append(needles, spec.AllowedSubscriptions...)
 	needles = append(needles, spec.RPCMethods...)
+	needles = append(needles, spec.ControlMethod)
+	needles = append(needles, spec.ControlOps...)
 	for _, v := range spec.BinaryNames {
 		needles = append(needles, v)
 	}
@@ -630,6 +699,11 @@ func TestHelloFixtures(t *testing.T) {
 			if c.Expect.OK {
 				if got.Code != "" {
 					t.Fatalf("expected ok, got %s", got.Code)
+				}
+				for k, wantVal := range c.Expect.Result {
+					if !reflect.DeepEqual(got.Result[k], wantVal) {
+						t.Fatalf("result[%s]=%v, want %v", k, got.Result[k], wantVal)
+					}
 				}
 				return
 			}
@@ -688,6 +762,38 @@ func TestRPCFixtures(t *testing.T) {
 					if !reflect.DeepEqual(got.Result[k], wantVal) {
 						t.Fatalf("result[%s]=%v, want %v", k, got.Result[k], wantVal)
 					}
+				}
+				return
+			}
+			if got.Code != c.Expect.Error {
+				t.Fatalf("error=%q, want %q", got.Code, c.Expect.Error)
+			}
+			if got.Close != c.Expect.Close {
+				t.Fatalf("close=%v, want %v", got.Close, c.Expect.Close)
+			}
+		})
+	}
+}
+
+func TestControlFixtures(t *testing.T) {
+	spec, fx, _ := loadContracts(t)
+	ops := toSet(spec.ControlOps)
+	if len(fx.Control) == 0 {
+		t.Fatal("no control fixtures")
+	}
+	for _, c := range fx.Control {
+		t.Run(c.Name, func(t *testing.T) {
+			frame, code := decodeLine(c.Frame, int(spec.Limits["frameMaxBytes"]))
+			if code != "" {
+				t.Fatalf("fixture frame failed to decode: %s", code)
+			}
+			if method, _ := strField(frame["method"]); method != spec.ControlMethod {
+				t.Fatalf("control fixture method=%v, want %s", frame["method"], spec.ControlMethod)
+			}
+			got := validateControl(frame, c.Hub, spec, ops)
+			if c.Expect.OK {
+				if got.Code != "" {
+					t.Fatalf("expected ok, got %s", got.Code)
 				}
 				return
 			}
@@ -774,6 +880,12 @@ func TestResponseFixtures(t *testing.T) {
 				}
 				if s, ok := strField(result["connectionState"]); !ok || !states[s] {
 					t.Fatalf("updateToken result connectionState=%v", result["connectionState"])
+				}
+			case "control_status_ok":
+				validateStatusShape(t, result, spec, fx)
+			case "control_shutdown_ok":
+				if b, ok := result["ok"].(bool); !ok || !b {
+					t.Fatal("control shutdown result ok missing")
 				}
 			default:
 				if b, ok := result["ok"].(bool); !ok || !b {
@@ -934,6 +1046,85 @@ func TestEventFixtures(t *testing.T) {
 	}
 }
 
+func validateStatusShape(t *testing.T, status map[string]any, spec specDoc, fx fixtureDoc) {
+	t.Helper()
+	allowed := toSet(spec.AllowedSubscriptions)
+	states := toSet(spec.ConnectionStates)
+	if b, ok := status["running"].(bool); !ok || !b {
+		t.Fatal("status.running must be true")
+	}
+	if pid, ok := intField(status["pid"]); !ok || pid <= 0 {
+		t.Fatal("status.pid invalid")
+	}
+	acctKey := fx.Vectors[0].AccountKey
+	endpoint, ok := strField(status["endpoint"])
+	if !ok || endpoint != fx.HubMeta.PipePrefix+acctKey {
+		t.Fatalf("status.endpoint=%q, want prefix %q + accountKey", endpoint, fx.HubMeta.PipePrefix)
+	}
+	exe, ok := strField(status["executable"])
+	if !ok || !strings.Contains(exe, spec.BinaryNames["hub"]) {
+		t.Fatalf("status.executable=%q", exe)
+	}
+	if v, ok := strField(status["hubVersion"]); !ok || v != spec.HubVersionFixture {
+		t.Fatalf("status.hubVersion=%v", status["hubVersion"])
+	}
+	if pv, ok := intField(status["protocolVersion"]); !ok || pv != int64(spec.ProtocolVersion) {
+		t.Fatalf("status.protocolVersion=%v", status["protocolVersion"])
+	}
+	if v, ok := strField(status["userId"]); !ok || v == "" {
+		t.Fatal("status.userId missing")
+	}
+	if v, ok := strField(status["connectionState"]); !ok || !states[v] {
+		t.Fatalf("status.connectionState=%v", status["connectionState"])
+	}
+	clients, ok := status["clients"].([]any)
+	if !ok {
+		t.Fatal("status.clients missing")
+	}
+	for _, rawClient := range clients {
+		client, ok := objField(rawClient)
+		if !ok {
+			t.Fatal("client entry not object")
+		}
+		if s, ok := strField(client["name"]); !ok || s == "" {
+			t.Fatal("client.name missing")
+		}
+		if s, ok := strField(client["version"]); !ok || s == "" {
+			t.Fatal("client.version missing")
+		}
+		if pid, ok := intField(client["pid"]); !ok || pid <= 0 {
+			t.Fatal("client.pid invalid")
+		}
+		subs, ok := client["subscriptions"].([]any)
+		if !ok {
+			t.Fatal("client.subscriptions missing")
+		}
+		for _, s := range subs {
+			str, ok := strField(s)
+			if !ok || !allowed[str] {
+				t.Fatalf("client subscription %v not allowlisted", s)
+			}
+		}
+	}
+	counters, ok := objField(status["counters"])
+	if !ok {
+		t.Fatal("status.counters missing")
+	}
+	startedAt, ok := strField(counters["startedAt"])
+	if !ok {
+		t.Fatal("counters.startedAt missing")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, startedAt); err != nil {
+		t.Fatalf("counters.startedAt invalid: %v", err)
+	}
+	for _, k := range []string{"eventsDispatched", "eventsDroppedUnsubscribed", "eventsDroppedSlow",
+		"rpcTotal", "rpcErrors", "bridgeRestarts", "authFailures", "helloTokenKept", "tokenAdopted"} {
+		if n, ok := intField(counters[k]); !ok || n < 0 {
+			t.Fatalf("counters.%s missing/negative", k)
+		}
+	}
+}
+
 func TestStatusAndHubJSONFixtures(t *testing.T) {
 	spec, fx, _ := loadContracts(t)
 	maxBytes := int(spec.Limits["frameMaxBytes"])
@@ -1013,7 +1204,7 @@ func TestStatusAndHubJSONFixtures(t *testing.T) {
 		t.Fatalf("counters.startedAt invalid: %v", err)
 	}
 	for _, k := range []string{"eventsDispatched", "eventsDroppedUnsubscribed", "eventsDroppedSlow",
-		"rpcTotal", "rpcErrors", "bridgeRestarts", "authFailures"} {
+		"rpcTotal", "rpcErrors", "bridgeRestarts", "authFailures", "helloTokenKept", "tokenAdopted"} {
 		if n, ok := intField(counters[k]); !ok || n < 0 {
 			t.Fatalf("counters.%s missing/negative", k)
 		}
