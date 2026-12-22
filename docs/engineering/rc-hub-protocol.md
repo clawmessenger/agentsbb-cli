@@ -301,7 +301,7 @@ v6 §4.6 初始 12 个 + §13.2 追加 3 个：`auth_required`、`duplicate_hell
 - `docs/engineering/testdata/rc-hub/spec.json`：协议版本、错误码清单、订阅白名单、二进制名、上限/超时常量。
 - `docs/engineering/testdata/rc-hub/fixtures.json`：`vectors`（accountKey）、`hello`（正/负向 + hub 上下文 + 期望）、`rpc`（各方法 + 期望 + 状态门控）、`responses`（响应帧样本）、`events`（message/connection 样本）、`errors`（15 个错误码帧样本）、`status`、`hub_json`、`raw_frames`（非法 JSON/超限帧合成用例）。
 - 校验测试：`cd server && go test ./internal/devicecli/rchub`（测试内实现协议校验器并与文档、spec、fixtures 交叉校验；`-race` 兼容）。
-- S2 起新增真实 hub 跨模块契约测试（ubunt + windows-latest；Linux 跑 `-race`）；跨 OS 用户 ACL 拒绝用真机人工证据补足。
+- CI：`.github/workflows/rc-hub-ci.yml`（ubuntu-latest 带 `-race` + windows-latest，双平台跑上述测试、`go vet`、`gofmt`；S2 起新增真实 hub 管道/跨模块契约测试，跨 OS 用户 ACL 拒绝用真机人工证据补足）。
 
 ## 12. POC 增项（S4 / 小爱 A1.3 依赖）
 
