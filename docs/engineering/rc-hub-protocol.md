@@ -50,7 +50,7 @@
 
 - Unix：账号目录下 `hub.sock`（0600）。当 socket 路径长度 > 100 字节时，hub 与客户端两侧统一回退到 `${TMPDIR:-/tmp}/agentsbb-rc-hub-<uid>/<accountKey>` 目录下的 `hub.sock`（该目录 0700、属主校验）；仍超限则报错降级。`hub.json.endpoint` 记录实际路径。
 - Windows named pipe：`\\.\pipe\agentsbb-rc-hub-<accountKey>`，创建时 SecurityDescriptor 仅当前用户 SID。
-- 同用户校验：Unix 用 `SO_PEERCRED` 校验 `uid == hub uid`；Windows 用仅当前用户 SID DACL + `ImpersonateNamedPipeClient` 复核同用户。任一不满足立即关闭，不进入协议帧处理。
+- 同用户校验：Unix 用 `SO_PEERCRED` 校验 `uid == hub uid`；Windows 用仅当前用户 SID DACL + `ImpersonateNamedPipeClient` 复核同用户。任一不满足立即关闭，不进入协议帧处理。（2026-12-22 勘误：Windows 复核实现改为管道 DACL + 客户端 PID→TokenUser SID 比对、fail-closed，见 §14.1）
 - 依赖（S2 引入并经裁决批准）：`github.com/Microsoft/go-winio`（MIT）与 `golang.org/x/sys/unix`（`golang.org/x/sys` v0.48.0，BSD-3-Clause）；引入时 `go mod tidy` 并在本文件/S2 记录版本与许可证。
 
 ### 2.4 二进制查找顺序
@@ -241,7 +241,7 @@
 ### 8.2 hub 生命周期
 
 - `serve --dir <account-dir> [--bridge-path <path>] [--idle-timeout 60s]`：`--dir` 基名必须是 16 位小写 hex 的 `accountKey`（否则 exit 2）；`--bridge-path` 可选，解析顺序 `--bridge-path` > hub 可执行同目录 > `PATH`（客户端仍传入自身解析到的路径，见 §2.4），启动时解析不到可执行 bridge → exit 2；运行期 bridge 无法启动/崩溃按退避重启并计 `bridgeRestarts`，不退出；`--idle-timeout` 默认 60s，0 = 常驻。
-- 持锁后清理 stale socket/`hub.json`，生成轮换 `hub.token`，开始监听（此时 bridge 尚未启动）；首个认证 hello 采纳 token 并启动唯一 bridge；bridge 崩溃/断连/鉴权失败由 hub 自行退避重连（0.5s→30s+jitter，升级上限 2 分钟）并广播 `connection`；hub 不因 bridge 失败退出。
+- 持锁后清理 stale socket/`hub.json`，生成轮换 `hub.token`，开始监听（此时 bridge 尚未启动）；首个认证 hello 采纳 token 并启动唯一 bridge；bridge 崩溃/断连/鉴权失败由 hub 自行退避重连（0.5s→30s+jitter，升级上限 2 分钟）并广播 `connection`；hub 不因 bridge 失败退出。（2026-12-22 勘误：hub 模式由 hub 独占连接生命周期与退避，hub 启动的 bridge/sidecar 必须关闭自身自动重连，所有 connect 经 bridgeActor 串行，见 §14.2）
 - 末客户端断开后保持 `--idle-timeout`（默认 60s）；期间新客户端 attach 取消退出；到期 `disconnect` bridge、回收 bridge 子进程（Windows Job Object / Unix 进程组）、删除 `hub.json`/socket、释放锁退出，无残留子进程。
 - `stop --dir <account-dir> | --all`：经 §6.2 control shutdown（每账号超时 5s）；`--all` 停当前 OS 用户 hub 根目录（`--hub-dir`/`RC_HUB_DIR` 或平台默认根目录）下全部账号 hub，跳过非 hub 目录；未运行/超时/失败（记 warning）继续，幂等 exit 0；参数错误 2。
 - `status --dir <dir> --output json`：经 §6.2 control status 取 §8.3 JSON（不含 token/appKey/凭据）并 exit 0；未运行本地输出 `{"running":false}` 并 exit 0；hub 在跑但 control 失败 exit 1；参数错误 2。
@@ -330,7 +330,7 @@ v6 §4.6 初始 12 个，其中 `token_mismatch` 在 S1 评审修订中移除（
 
 在 v6 §11.7 清单基础上追加：
 1. **token 获取幂等/在线影响**：同一 userId 连续/并发的 `session/init` 与 `user/getToken`（或现行 token 接口）是否返回同一 token、是否不踢在线连接；记录返回字段、连接状态与 REST publish 可达性。
-2. **token 刷新/轮换恢复路径**：`auth_failed` → 单飞取新 token → `updateToken` 成功/失败两条路径；多客户端并发 refresh 最终仅 1 条 bridge 连接；同 token 重试一次后仍 `auth_failed` → `token_rejected` 降级轮询，无循环；旧 token 再登录被拒行为。
+2. **token 刷新/轮换恢复路径**：`auth_failed` → 单飞取新 token → `updateToken` 成功/失败两条路径；多客户端并发 refresh 最终仅 1 条 bridge 连接；同 token 重试一次后仍 `auth_failed` → `token_rejected` 降级轮询，无循环；旧 token 再登录被拒行为。（2026-12-22 勘误：`auth_failed` 判定的融云错误码表尚未权威，S4 POC 须用无效/过期 token 真机实测收敛码表并附证据，见 §14.2）
 3. **hub 不调用 server**：抓包/日志确认 token 获取只来自客户端。
 4. **共享连接观测**：同机 agentsbb N agent + xuangene daemon 仅 1 个 bridge；`xuangene_team` 不到 agentsbb 客户端；回显/去重/会话队列与旧 sidecar 对比等价。
 5. 其余按 v6 §11.7（session/init 幂等、REST publish 字段、离线补投、重复 UID、连通延迟/内存基线、断网 1h 重连、跨机多设备槽位/同步）。
@@ -350,6 +350,21 @@ v6 §4.6 初始 12 个，其中 `token_mismatch` 在 S1 评审修订中移除（
 - **队列溢出错误码归属**：§6 原句「客户端自身 RPC 限速或发送队列满 → `rate_limited`（不关闭）」废止，按 §9/§10 执行：`rate_limited` 仅用于认证失败限速、客户端数超限与显式 RPC 限速；事件队列（512）与发送（响应）队列（32）任一溢出，均尽力回 `slow_client` 后关闭慢客户端（不阻塞其它客户端 fanout）。
 - **计数口径**：`eventsDroppedSlow` 对事件队列溢出与发送（响应）队列溢出逐次计数。
 - **兼容性**：仅文档澄清/勘误，不改 `spec.json`/`fixtures.json`/线协议；S2 实现按此执行（PR #6 评审记录）。
+
+### 14.1 Windows 同用户校验等价实现（2026-12-22，小王确认，PR #10 评审）
+
+- §2.3 Windows 同用户复核由 `ImpersonateNamedPipeClient` 改为：`GetNamedPipeClientProcessId` 取客户端 PID → `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` → `OpenProcessToken` + `GetTokenInformation(TokenUser)` 取客户端进程 TokenUser SID，与 hub 当前进程 TokenUser SID 做 **SID 相等比较**（不比较用户名）。原因：go-winio `DialPipe` 使用 `SECURITY_ANONYMOUS`，`ImpersonateNamedPipeClient` 返回 `ERROR_CANT_OPEN_ANONYMOUS`。
+- **fail-closed**：取 PID、OpenProcess、OpenProcessToken、取 TokenUser 或 SID 比对任一步失败/不相等，一律立即关闭连接，不进入协议帧处理（不得放行或跳过校验）。
+- 日志：只记拒绝事实（可记录 pid）与脱敏错误码；不记录 SID、token、appKey、原始 content。
+- 残余风险：客户端进程退出后 PID 被他人复用的极短窗口内校验可能误放行；主控仍是 pipe DACL（仅当前用户 SID）+ `hub.token` 文件 ACL，Peer 校验为纵深防御。
+- 验证：自动化单测覆盖“取 SID/TokenUser 失败 → 拒绝”分支（可注入桩）；同用户通过/跨用户拒绝真机证据按 PR 证据矩阵人工补齐。
+
+### 14.2 `auth_failed` 分类、重连归属与退避（2026-12-22，小王定调，PR #10 评审）
+
+- **分类口径**：bridge connect 失败 / SDK 断开事件的 `auth_failed` 判定以结构化错误码为主（当前已知集合 20005、31003、30003，集中在单一常量处维护）；错误文本正则仅作 fallback，且不得单独把未知文本/未知错误码判为 `auth_failed`。未知非零错误默认按 `disconnected`（可退避重试）；日志/status 可记录脱敏错误码（code 非机密），不得记录 token、appKey、原始 content。码表未权威，S4 POC 用无效/过期 token 真机实测后收敛并附证据（写入 §12 第 2 项）。
+- **重连归属**：hub 模式下连接生命周期与重连退避由 hub 独占（含 jitter；0.5s 起指数退避到 30s+jitter，连续 5 次失败后 60s 一次并打日志，上限 2 分钟，每次成功清零）；`connection` 事件 `reason` 按 §6.3/§5.2 语义（hub 主动断开=`disconnect`、updateToken 刷新=`token_refresh`、普通断线重连=`reconnect`、进程退出=`bridge_exit`、鉴权失败=`auth_failed`）。hub 启动 bridge 子进程时必须传显式开关关闭 sidecar 自身自动重连（具体开关由 S2b/S3b 定并补入本节，如 `AGENTSBB_BRIDGE_MANAGED=1` 或 `--no-auto-reconnect`）；关闭后 sidecar 只执行 connect/send 并把断开作为事件上报，不自行 `scheduleReconnect`；standalone sidecar 模式保持原行为不变。
+- **串行约束**：hub 的所有 connect/重连（初次、`updateToken`、崩溃恢复）必须经 bridgeActor 串行，不得绕过 actor 直接 connect（同一 bridge 禁止双连接，`connect` 最大并发 = 1）；同一时刻仅允许一个重连循环。
+- **验证**：S2b 自动化测试断言 disconnected 事件 + 并发 `updateToken`/hello 时 connect 不并发（最大并发 = 1）、仅一个重连 loop、退避边界（jitter、第 5 次后 60s、2 分钟上限、成功清零）；sidecar 关闭自动重连在 S3b 用 fake/真 bridge 回归验证。
 
 ---
 
