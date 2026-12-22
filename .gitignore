@@ -1,0 +1,6 @@
+node_modules/
+server/dist/
+**/dist/
+*.exe
+*.log
+.DS_Store

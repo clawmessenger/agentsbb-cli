@@ -1,0 +1,16 @@
+{
+  "name": "@quukk/agentsbb-sidecar",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:bridge": "node scripts/build-exe.mjs --entry src/rongcloud-bridge.ts --name agentsbb-rongcloud-bridge"
+  },
+  "dependencies": {
+    "@rongcloud/imlib-next": "^5.9.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "postject": "1.0.0-alpha.6"
+  }
+}
