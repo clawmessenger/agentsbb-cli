@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -447,55 +446,14 @@ func UpdateViaDownloadWithTimeout(targetVersion string, downloadTimeout time.Dur
 		return "", fmt.Errorf("verify download: %w", err)
 	}
 
-	// Extract the binary from the archive.
-	binaryName := "xuangene"
-	if runtime.GOOS == "windows" {
-		binaryName = "xuangene.exe"
-	}
-	var binaryData []byte
-	if runtime.GOOS == "windows" {
-		binaryData, err = extractBinaryFromZip(bytes.NewReader(archiveData), binaryName)
-	} else {
-		binaryData, err = extractBinaryFromTarGz(bytes.NewReader(archiveData), binaryName)
-	}
-	if err != nil {
-		return "", fmt.Errorf("extract binary: %w", err)
-	}
-
-	// Atomic replace: write to temp file, then rename over the original.
-	dir := filepath.Dir(exePath)
-	tmpFile, err := os.CreateTemp(dir, "xuangene-update-*")
-	if err != nil {
-		return "", fmt.Errorf("create temp file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-
-	if _, err := tmpFile.Write(binaryData); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
-		return "", fmt.Errorf("write temp file: %w", err)
-	}
-	tmpFile.Close()
-
-	// Preserve original file permissions.
-	info, err := os.Stat(exePath)
-	if err != nil {
-		os.Remove(tmpPath)
-		return "", fmt.Errorf("stat original binary: %w", err)
-	}
-	if err := os.Chmod(tmpPath, info.Mode()); err != nil {
-		os.Remove(tmpPath)
-		return "", fmt.Errorf("chmod temp file: %w", err)
-	}
-
-	// Replace the original binary. On Windows this moves the running executable
-	// aside first; on Unix a plain rename over the running inode is fine.
-	// === KF-BEGIN (7d4e9a15-c83b-4f60-9b27-6e51a0dc3f84) ===
-	// KF: a failed replace keeps the download when it is the only asset left.
-	if err := kfInstallDownloadedBinary(tmpPath, exePath); err != nil {
+	// === KF-BEGIN (9e3a7c41-5b62-4d18-8f70-2a6c9e41b7d3) ===
+	// KF: extract the whitelisted binaries (xuangene + hub/bridge on rc_hub
+	// available platforms), run `agentsbb-rc-hub stop --all` when a hub binary
+	// is present, then replace all files as one transaction with rollback.
+	if err := kfInstallDownloadedArchive(exePath, archiveData); err != nil {
 		return "", err
 	}
-	// === KF-END (b18f5c72-3e94-4a67-8d05-cf2e7b49a36d) ===
+	// === KF-END (4b8d2e65-7c13-49a0-b5f2-6d9e3a71c8f4) ===
 
 	return fmt.Sprintf("Downloaded %s and replaced %s", assetName, exePath), nil
 }
