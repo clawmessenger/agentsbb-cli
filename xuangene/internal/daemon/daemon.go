@@ -408,6 +408,9 @@ type Daemon struct {
 	// critical section (workspaceRegisterLock). Entries are never deleted — a
 	// daemon tracks a handful of workspaces, and a mutex for a workspace that
 	rcHubStatus func() rchub.RcHubStatus
+	// === KF-BEGIN (8e1c4a72-6f3b-4d09-a5e7-2b8d0c9f4e61) ===
+	teamEvents *kfTeamEvents
+	// === KF-END (f4a7d2b9-1c5e-4e38-9a60-7d3b8e2c5a14) ===
 	// went away is a few bytes, not a leak worth a lifecycle.
 	registerSerial sync.Map
 
@@ -2034,6 +2037,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// === KF-BEGIN (3c7f6e21-9a54-4b8e-8f21-2d7c4f1a9b63) ===
 	// Shared RongCloud rc-hub thin client (additive status only; sends still
 	// use 12s polling). Must be wired before serveHealth snapshots health.
+	d.startTeamEvents(ctx, d.cfg.HealthPort)
 	d.startRcHub(ctx)
 	// === KF-END (5e8a1b72-6c3d-4f09-a4d7-91b2e6c8f3a5) ===
 

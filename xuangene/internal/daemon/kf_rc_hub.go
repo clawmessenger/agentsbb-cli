@@ -34,6 +34,11 @@ func (d *Daemon) startRcHub(ctx context.Context) {
 		ClientVersion: strings.TrimPrefix(d.cfg.CLIVersion, "v"),
 		ClientPID:     os.Getpid(),
 		Credentials:   d.kfRcHubCredentials,
+		OnMessage: func(msg rchub.MessageData) {
+			if d.teamEvents != nil {
+				d.teamEvents.handleMessage(msg)
+			}
+		},
 		Logf: func(format string, args ...any) {
 			d.logger.Warn(fmt.Sprintf(format, args...))
 		},
