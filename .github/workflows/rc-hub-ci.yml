@@ -46,16 +46,16 @@ jobs:
           cache-dependency-path: server/go.sum
       - name: Test protocol fixtures (-race)
         if: matrix.race == true
-        run: go test -count=1 -timeout 5m -race -v ./internal/devicecli/rchub ./internal/devicecli/rongcloudbridge
+        run: go test -count=1 -timeout 5m -race -v ./internal/devicecli/rchub ./internal/devicecli/rongcloudbridge ./cmd/agentsbb-rc-hub
       - name: Test protocol fixtures
         if: matrix.race == false
-        run: go test -count=1 -timeout 5m -v ./internal/devicecli/rchub ./internal/devicecli/rongcloudbridge
+        run: go test -count=1 -timeout 5m -v ./internal/devicecli/rchub ./internal/devicecli/rongcloudbridge ./cmd/agentsbb-rc-hub
       - name: go vet
-        run: go vet ./internal/devicecli/rchub ./internal/devicecli/rongcloudbridge
+        run: go vet ./internal/devicecli/rchub ./internal/devicecli/rongcloudbridge ./cmd/agentsbb-rc-hub
       - name: gofmt
         if: matrix.name == 'ubuntu'
         run: |
-          test -z "$(gofmt -l ./internal/devicecli/rchub)"
+          test -z "$(gofmt -l ./internal/devicecli/rchub ./internal/devicecli/rongcloudbridge ./cmd/agentsbb-rc-hub)"
 
   sidecar:
     strategy:

@@ -46,6 +46,9 @@ type Event struct {
 	State      string
 	SelfUserID string
 	Version    string
+	Code       int
+	HasCode    bool
+	Message    string
 }
 
 type rpcRequest struct {
@@ -360,9 +363,15 @@ func (b *Bridge) readStdout(r io.Reader) {
 				State      string `json:"state"`
 				SelfUserID string `json:"selfUserId"`
 				Version    string `json:"version"`
+				Code       *int   `json:"code"`
+				Message    string `json:"message"`
 			}
 			_ = json.Unmarshal(ev.Data, &data)
-			event := Event{Event: ev.Event, State: data.State, SelfUserID: data.SelfUserID, Version: data.Version}
+			event := Event{Event: ev.Event, State: data.State, SelfUserID: data.SelfUserID, Version: data.Version, Message: data.Message}
+			if data.Code != nil {
+				event.Code = *data.Code
+				event.HasCode = true
+			}
 			if ev.Event == "ready" {
 				b.readyOnce.Do(func() { close(b.ready) })
 			}
@@ -469,10 +478,20 @@ func (b *Bridge) Call(ctx context.Context, method string, params map[string]inte
 
 // Connect logs the sidecar into RongCloud and returns this node's RongCloud user id.
 func (b *Bridge) Connect(ctx context.Context, appKey, token string) (string, error) {
+	return b.ConnectWithCustomTypes(ctx, appKey, token, nil)
+}
+
+// ConnectWithCustomTypes is Connect with an optional customTypes list of
+// [name, persisted, counted] triples forwarded to the sidecar.
+func (b *Bridge) ConnectWithCustomTypes(ctx context.Context, appKey, token string, customTypes [][3]interface{}) (string, error) {
 	var out struct {
 		SelfUserID string `json:"selfUserId"`
 	}
-	err := b.Call(ctx, "connect", map[string]interface{}{"appKey": appKey, "token": token}, &out)
+	params := map[string]interface{}{"appKey": appKey, "token": token}
+	if len(customTypes) > 0 {
+		params["customTypes"] = customTypes
+	}
+	err := b.Call(ctx, "connect", params, &out)
 	if err == nil {
 		b.mu.Lock()
 		b.selfUserID = out.SelfUserID
