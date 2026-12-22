@@ -37,6 +37,9 @@ type StoredCredentials struct {
 	MachineID      string `json:"machineId,omitempty"`
 	UnifiedAccount bool   `json:"unifiedAccount,omitempty"`
 	AgentTargetID  string `json:"agentTargetId,omitempty"`
+	// RongCloudUser is the shared RongCloud user id in unified-account mode;
+	// rc-hub hello and accountKey (appKey + userId) need it up front.
+	RongCloudUser string `json:"rongCloudUser,omitempty"`
 }
 
 var legacyServerURLs = []string{

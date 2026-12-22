@@ -267,7 +267,15 @@
 - 桥进程：`agentsbb-rc-hub` 拉起 `rongcloudbridge` sidecar 时设置 `AGENTSBB_BRIDGE_MANAGED=1`，关闭 sidecar 自带重连，由 hub 独占连接生命周期与退避：attempt 1..7 基础间隔 0.5/1/2/4/8/16/30s，attempt 8 = 60s，attempt 9+ = 120s 封顶；除 120s 档外每档 ±20% 乘法抖动（且不超过 120s）；进入 >=60s 档起每次重试打 warn（含 attempt/间隔，日志脱敏）；成功连接清零 attempt。连接状态 reason 实际发出：`reconnect`（重连 connecting 与普通断线 disconnected）、`auth_failed`、`bridge_exit`、`token_refresh`（仅 hub `updateToken` 路径），`connected` 不带 reason；supervisor 在主动断开旧连接期间抑制 SDK disconnected 事件，`disconnect` 保留未使用。所有 sidecar RPC 经 supervisor `opSem` 串行（Close 有界等待 1s，超时跳过 disconnect 直接杀树）；connect 受 `connectTimeout`（15s）约束。进程树回收：Unix `Setpgid`+`kill -pgid`（Linux 带 `Pdeathsig`），Windows Job Object `KILL_ON_JOB_CLOSE`（Start 后 Assign 存在极短窗口，Node SEA 正常无孙进程，记为残余风险；后续可选 `CREATE_SUSPENDED`+assign+Resume）。
 - `hub.log`：JSON-lines，10 MiB × 3 轮转，0600，凭据/长串脱敏；`status`/日志不输出 token/appKey/content。
 - bridge `connect` 失败鉴权分类：结构化错误码（当前 20005/31003/30003，码表待 S4 真机实测收敛）优先；文本正则仅无 code 时 fallback；未知非零 code → disconnected/reconnect。
-- 状态：S3a（sidecar `customTypes`）已合 main；S2a（协议引擎）已合 main；S2b（平台/CLI/监督进程）在 PR #10（draft，待人工跨用户证据）；S3b（agentsbb attach）待开工。
+- 状态：S3a（sidecar `customTypes`）已合 main；S2a（协议引擎）已合 main；S2b（平台/CLI/监督进程）PR #10 已合 main（`007aacc`）；S3b（agentsbb attach）在本分支 `agent/rc-hub-s3b`。
+- S3b agentsbb 侧接入（`server/internal/devicecli/rchubattach` + `server/cmd/agentsbb/rc_hub.go`）：
+  - 开关 `AGENTSBB_RC_HUB`：`0`=关、`1`=开；未设置/非法值=warning + 关（POC 默认必须为 0）。旧每进程 sidecar 路径保留，0/未设置/非法时行为不变（不建 hub 目录、argv/env 不变）。
+  - attach 前置：需 `UnifiedAccount=true` 且 `RongCloudUser` 非空（supervisor 从 `AgentCredential.RongCloudUser` 透传并持久化到 keystore `rongCloudUser`），否则降级（`unified_account_false` / `invalid_config`）回退旧 sidecar；直接 `run --agent` 通常无此字段，会回退。
+  - attach 流程：hello/端点/权限校验 → `hub.token` 门控/首次采纳 → 需要时 `updateToken`（同 token `auth_failed` 单飞一次）；hub 不存在按协议 ensure 拉起 `agentsbb-rc-hub serve`（`--dir/--bridge-path/--idle-timeout`，凭据不写 argv，等待有界 10s，超时降级 `hub_unavailable` 回退；`--hub-path`/`AGENTSBB_RC_HUB_PATH` 指定二进制）。
+  - hub bridge 复用 `ConnectTransport`（token 刷新语义），事件路径断线重连退避 0.5s→30s ±20% jitter，第 5 次起 60s；`protocol_mismatch`/`invalid_config`/`token_rejected` 关闭连接。任何降级只记日志 `rc-hub degraded reason=... falling back to per-process sidecar`，不阻塞旧路径。
+  - `doctor` 保留原 `rongcloud bridge: ok` 行，新增 `rc hub: enabled=... attached=... pid=... hubVersion=... protocolVersion=... connectionState=... degradeReason=...`；`status --output json` 新增 additive `rc_hub` 字段（不改旧字段、不输出 token/appKey/content；`token` 仅 present|missing）。探测走 hub control `status`（免融云凭据）；`attached` 语义为 control status 可达。
+  - hub 模式下 hub supervisor 向 sidecar 传 `AGENTSBB_BRIDGE_MANAGED=1`（sidecar 不自行重连，S3a 回归）；standalone 未设置行为不变。
+  - 测试：`rchubattach/attach_test.go`（开关/hello/auth 刷新/updateToken/protocol mismatch/ensure 无凭据 argv/ensure 失败降级/probe）、`cmd/agentsbb/rc_hub_test.go`（开关+退避/status 脱敏/probe、真实 hub+fake bridge 联调、auth_failed 降级回退、开关关旧路径回归）。真实融云 sidecar SEA 联调属 S4 POC（当前证据为 fake bridge + 真实 hub）。
 
 ## xuangene CLI ↔ agentsbb_cli 协作章节
 

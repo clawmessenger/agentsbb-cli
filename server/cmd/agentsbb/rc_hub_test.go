@@ -1,0 +1,516 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	deviceapi "github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/api"
+	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/daemon"
+	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/rchub"
+	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/rchubattach"
+	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/rongcloudbridge"
+	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/state"
+)
+
+func TestRCHubSwitchAndReconnectBackoff(t *testing.T) {
+	t.Setenv(rchubattach.EnvSwitch, "1")
+	if enabled, warn := rcHubSwitchFromEnv(); !enabled || warn != "" {
+		t.Fatalf("switch=1 -> (%v, %q)", enabled, warn)
+	}
+	t.Setenv(rchubattach.EnvSwitch, "0")
+	if enabled, warn := rcHubSwitchFromEnv(); enabled || warn != "" {
+		t.Fatalf("switch=0 -> (%v, %q)", enabled, warn)
+	}
+	t.Setenv(rchubattach.EnvSwitch, "bogus")
+	if enabled, warn := rcHubSwitchFromEnv(); enabled || warn == "" {
+		t.Fatalf("switch=bogus -> (%v, %q), want disabled+warning", enabled, warn)
+	}
+	old, had := os.LookupEnv(rchubattach.EnvSwitch)
+	_ = os.Unsetenv(rchubattach.EnvSwitch)
+	t.Cleanup(func() {
+		if had {
+			_ = os.Setenv(rchubattach.EnvSwitch, old)
+		}
+	})
+	if enabled, warn := rcHubSwitchFromEnv(); enabled || warn != "" {
+		t.Fatalf("switch unset -> (%v, %q), want POC default off without warning", enabled, warn)
+	}
+
+	checkRange := func(attempt int, lo, hi time.Duration) {
+		t.Helper()
+		got := rcHubReconnectDelay(attempt)
+		if got < lo || got > hi {
+			t.Fatalf("delay(attempt=%d)=%s, want [%s, %s]", attempt, got, lo, hi)
+		}
+	}
+	checkRange(1, 400*time.Millisecond, 600*time.Millisecond)
+	checkRange(2, 800*time.Millisecond, 1200*time.Millisecond)
+	checkRange(3, 1600*time.Millisecond, 2400*time.Millisecond)
+	checkRange(4, 3200*time.Millisecond, 4800*time.Millisecond)
+	for _, attempt := range []int{5, 6, 10} {
+		if got := rcHubReconnectDelay(attempt); got != 60*time.Second {
+			t.Fatalf("delay(attempt=%d)=%s, want 60s steady", attempt, got)
+		}
+	}
+}
+
+func TestRCHubStatusDegradeAndJSONNoSecrets(t *testing.T) {
+	ctx := context.Background()
+	creds := &state.StoredCredentials{
+		NodeID: "node-1", ServerURL: "https://example.invalid", Token: "secret-token-value",
+		AppKey: "secret-appkey-value", RongCloudUser: "u_1001", UnifiedAccount: true,
+	}
+
+	t.Setenv(rchubattach.EnvSwitch, "0")
+	st, warn := probeRCHubStatus(ctx, creds)
+	if st.Enabled || st.DegradeReason != rchubattach.ReasonDisabled || warn != "" {
+		t.Fatalf("disabled status = %+v warn=%q", st, warn)
+	}
+	payload, err := buildStatusJSON(creds, daemon.Status(daemon.DefaultPaths()), st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(payload)
+	for _, secret := range []string{"secret-token-value", "secret-appkey-value"} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("status JSON leaked %q: %s", secret, raw)
+		}
+	}
+	var decoded struct {
+		Token  string      `json:"token"`
+		RCHub  rcHubStatus `json:"rc_hub"`
+		Daemon struct {
+			Agents []string `json:"agents"`
+		} `json:"daemon"`
+	}
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("status JSON decode: %v\n%s", err, raw)
+	}
+	if decoded.Token != "present" || decoded.RCHub.Enabled || decoded.RCHub.DegradeReason != rchubattach.ReasonDisabled || decoded.Daemon.Agents == nil {
+		t.Fatalf("decoded status = %+v", decoded)
+	}
+
+	t.Setenv(rchubattach.EnvSwitch, "1")
+	if st, _ := probeRCHubStatus(ctx, nil); st.Enabled != true || st.DegradeReason != rchubattach.ReasonNoCredentials {
+		t.Fatalf("nil creds status = %+v", st)
+	}
+	nonUnified := *creds
+	nonUnified.UnifiedAccount = false
+	if st, _ := probeRCHubStatus(ctx, &nonUnified); st.DegradeReason != rchubattach.ReasonUnifiedAccountFalse {
+		t.Fatalf("non-unified status = %+v", st)
+	}
+	noRCUser := *creds
+	noRCUser.RongCloudUser = ""
+	if st, _ := probeRCHubStatus(ctx, &noRCUser); st.DegradeReason != rchubattach.ReasonInvalidConfig {
+		t.Fatalf("missing rongCloudUser status = %+v", st)
+	}
+	t.Setenv(rchubattach.EnvSwitch, "invalid")
+	st, warn = probeRCHubStatus(ctx, creds)
+	if st.Enabled || st.DegradeReason != rchubattach.ReasonDisabled || warn == "" {
+		t.Fatalf("invalid switch status = %+v warn=%q", st, warn)
+	}
+}
+
+type stubRCHubBridge struct {
+	events   chan rchub.BridgeEvent
+	messages chan rchub.BridgeMessage
+}
+
+func (b *stubRCHubBridge) Connect(context.Context, rchub.Credentials) error { return nil }
+func (b *stubRCHubBridge) SendPrivate(context.Context, string, string, string) error {
+	return nil
+}
+func (b *stubRCHubBridge) SendMessageTo(context.Context, int, string, string, string) error {
+	return nil
+}
+func (b *stubRCHubBridge) Events() <-chan rchub.BridgeEvent     { return b.events }
+func (b *stubRCHubBridge) Messages() <-chan rchub.BridgeMessage { return b.messages }
+
+func TestProbeRCHubStatusWithInProcessHub(t *testing.T) {
+	hubRoot := t.TempDir()
+	t.Setenv("RC_HUB_DIR", hubRoot)
+	t.Setenv(rchubattach.EnvSwitch, "1")
+	creds := &state.StoredCredentials{
+		AppKey: "test-appkey", RongCloudUser: "u_1001", UnifiedAccount: true, Token: "tok-secret",
+	}
+	accountKey := rchub.AccountKey(creds.AppKey, creds.RongCloudUser)
+	dir := rchub.AccountDir(hubRoot, accountKey)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.PrepareAccountDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.WriteHubToken(dir, "hub-token"); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := rchub.ResolveEndpoint(dir, accountKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := rchub.ListenHub(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rchub.WriteHubInfo(dir, rchub.HubInfo{
+		ProtocolVersion: rchub.ProtocolVersion, HubVersion: "2.0.0", PID: os.Getpid(),
+		Endpoint: endpoint, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), AccountKey: accountKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hub := rchub.New(rchub.Config{
+		AccountKey: accountKey, HubToken: "hub-token", HubVersion: "2.0.0", Endpoint: endpoint,
+		Executable: "test", PID: os.Getpid(), UserID: creds.RongCloudUser, StartedAt: time.Now(),
+	}, &stubRCHubBridge{events: make(chan rchub.BridgeEvent, 4), messages: make(chan rchub.BridgeMessage, 4)})
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go hub.ServeConn(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		hub.Close()
+		_ = ln.Close()
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, warn := probeRCHubStatus(ctx, creds)
+	if warn != "" {
+		t.Fatalf("unexpected warning %q", warn)
+	}
+	if !st.Enabled || !st.Attached || st.PID != os.Getpid() || st.HubVersion != "2.0.0" || st.ProtocolVersion != 1 || st.ConnectionState != rchub.StateConnecting || st.DegradeReason != "" {
+		t.Fatalf("status = %+v", st)
+	}
+	payload, err := buildStatusJSON(creds, daemon.Status(daemon.DefaultPaths()), st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(payload), "tok-secret") || strings.Contains(string(payload), creds.AppKey) {
+		t.Fatalf("status JSON leaked credentials: %s", payload)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	rcHub, ok := decoded["rc_hub"].(map[string]any)
+	if !ok || rcHub["attached"] != true || rcHub["pid"].(float64) != float64(os.Getpid()) || rcHub["degradeReason"] != "" {
+		t.Fatalf("rc_hub = %#v", decoded["rc_hub"])
+	}
+}
+
+// fakeBridgeSource is a minimal stdio JSON-lines sidecar used by the S3b
+// real-hub integration tests.
+const fakeBridgeSource = `package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+func emit(v map[string]interface{}) {
+	b, _ := json.Marshal(v)
+	fmt.Println(string(b))
+}
+
+func appendFile(path, line string) {
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.WriteString(line + "\n")
+}
+
+func main() {
+	if ef := os.Getenv("FAKE_BRIDGE_ENV_FILE"); ef != "" {
+		_ = os.WriteFile(ef, []byte(os.Getenv("AGENTSBB_BRIDGE_MANAGED")), 0o600)
+	}
+	emit(map[string]interface{}{"type": "event", "event": "ready", "data": map[string]interface{}{"version": "test"}})
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 1024*1024), 4*1024*1024)
+	for sc.Scan() {
+		var m map[string]interface{}
+		if json.Unmarshal(sc.Bytes(), &m) != nil {
+			continue
+		}
+		id, _ := m["id"].(string)
+		method, _ := m["method"].(string)
+		params, _ := m["params"].(map[string]interface{})
+		ok := map[string]interface{}{"type": "response", "id": id, "ok": true, "result": map[string]interface{}{"ok": true}}
+		switch method {
+		case "ping":
+			emit(ok)
+		case "connect":
+			token, _ := params["token"].(string)
+			cts, _ := params["customTypes"].([]interface{})
+			hasTeam := false
+			for _, ct := range cts {
+				if arr, ok := ct.([]interface{}); ok && len(arr) == 3 && arr[0] == "xuangene_team" && arr[1] == true && arr[2] == true {
+					hasTeam = true
+				}
+			}
+			appendFile(os.Getenv("FAKE_BRIDGE_LOG"), fmt.Sprintf("connect token=%s cts=%d team=%v", token, len(cts), hasTeam))
+			if token == "bad-token" {
+				emit(map[string]interface{}{"type": "response", "id": id, "ok": false, "error": map[string]interface{}{"code": "bridge_error", "message": "imlib connect failed: 20005 token invalid"}})
+				continue
+			}
+			ok["result"] = map[string]interface{}{"selfUserId": "u_1001"}
+			emit(ok)
+			emit(map[string]interface{}{"type": "event", "event": "connection", "data": map[string]interface{}{"state": "connected", "selfUserId": "u_1001"}})
+		case "sendMessage":
+			appendFile(os.Getenv("FAKE_BRIDGE_LOG"), fmt.Sprintf("sendMessage %v %v", params["toUserId"], params["objectName"]))
+			emit(ok)
+			emit(map[string]interface{}{"type": "event", "event": "message", "data": map[string]interface{}{
+				"objectName": "RC:TxtMsg", "fromUserId": "u_2002", "toUserId": "u_1001", "targetId": "u_2002",
+				"conversationType": 1, "content": "{\"content\":\"hi\"}", "messageUId": "m1",
+			}})
+		case "sendMessageTo":
+			appendFile(os.Getenv("FAKE_BRIDGE_LOG"), fmt.Sprintf("sendMessageTo %v %v %v", params["conversationType"], params["targetId"], params["objectName"]))
+			emit(ok)
+		case "disconnect":
+			emit(ok)
+			emit(map[string]interface{}{"type": "event", "event": "connection", "data": map[string]interface{}{"state": "disconnected"}})
+		default:
+			emit(map[string]interface{}{"type": "response", "id": id, "ok": false, "error": map[string]interface{}{"code": "bridge_error", "message": "unsupported method"}})
+		}
+	}
+}
+`
+
+func buildFakeBridgeBinary(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module fakebridge\n\ngo 1.20\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(fakeBridgeSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "fake-bridge")
+	if runtime.GOOS == "windows" {
+		out += ".exe"
+	}
+	cmd := exec.Command("go", "build", "-o", out, ".")
+	cmd.Dir = dir
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fake bridge: %v\n%s", err, b)
+	}
+	return out
+}
+
+func buildRCHubBinary(t *testing.T) string {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "agentsbb-rc-hub")
+	if runtime.GOOS == "windows" {
+		out += ".exe"
+	}
+	cmd := exec.Command("go", "build", "-o", out, "./cmd/agentsbb-rc-hub")
+	cmd.Dir = filepath.Join("..", "..")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build rc-hub: %v\n%s", err, b)
+	}
+	return out
+}
+
+func waitFileContains(t *testing.T, path, substr string, within time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err == nil && strings.Contains(string(data), substr) {
+			return string(data)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	data, _ := os.ReadFile(path)
+	t.Fatalf("timed out waiting for %q in %s (content=%q)", substr, path, string(data))
+	return ""
+}
+
+func stopRCHub(t *testing.T, hubBin, accountDir string) {
+	t.Helper()
+	cmd := exec.Command(hubBin, "stop", "--dir", accountDir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Logf("stop hub: %v (%s)", err, out)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(accountDir, rchub.HubJSONName)); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Logf("hub.json still present after stop in %s", accountDir)
+}
+
+func TestRCHubAttachRealHubWithFakeBridge(t *testing.T) {
+	hubBin := buildRCHubBinary(t)
+	bridgeBin := buildFakeBridgeBinary(t)
+	hubRoot := t.TempDir()
+	envFile := filepath.Join(t.TempDir(), "managed-env.txt")
+	logFile := filepath.Join(t.TempDir(), "bridge.log")
+	t.Setenv("RC_HUB_DIR", hubRoot)
+	t.Setenv(rchubattach.EnvSwitch, "1")
+	t.Setenv(rchubattach.EnvHubPath, hubBin)
+	t.Setenv("FAKE_BRIDGE_ENV_FILE", envFile)
+	t.Setenv("FAKE_BRIDGE_LOG", logFile)
+
+	creds := state.StoredCredentials{
+		NodeID: "u_1001", RongCloudUser: "u_1001", UnifiedAccount: true,
+		AppKey: "test-appkey", Token: "good-token", ServerURL: "http://127.0.0.1:1",
+	}
+	cfg := bridgeOpenConfig{
+		creds: creds, api: deviceapi.New("http://127.0.0.1:1"), version: "2.0.0",
+		bridgePath: bridgeBin, stderr: io.Discard, hubEnabled: true, logf: t.Logf,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	bridge, self, err := openRuntimeBridge(ctx, cfg)
+	if err != nil {
+		t.Fatalf("openRuntimeBridge(hub): %v", err)
+	}
+	defer func() { _ = bridge.Close() }()
+	if _, ok := bridge.(*hubBridge); !ok {
+		t.Fatalf("bridge type = %T, want *hubBridge", bridge)
+	}
+	if self != "u_1001" {
+		t.Fatalf("selfUserID=%q, want u_1001", self)
+	}
+	accountDir := rchub.AccountDir(hubRoot, rchub.AccountKey("test-appkey", "u_1001"))
+	t.Cleanup(func() { stopRCHub(t, hubBin, accountDir) })
+	if _, err := os.Stat(filepath.Join(accountDir, rchub.HubJSONName)); err != nil {
+		t.Fatalf("hub.json not created: %v", err)
+	}
+	if got := waitFileContains(t, envFile, "1", 5*time.Second); strings.TrimSpace(got) != "1" {
+		t.Fatalf("hub bridge AGENTSBB_BRIDGE_MANAGED=%q, want 1", got)
+	}
+	waitFileContains(t, logFile, "connect token=good-token cts=10 team=true", 5*time.Second)
+
+	sendCtx, sendCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer sendCancel()
+	if err := bridge.SendPrivate(sendCtx, "u_2002", "RC:TxtMsg", `{"content":"hi"}`); err != nil {
+		t.Fatalf("SendPrivate via hub: %v", err)
+	}
+	waitFileContains(t, logFile, "sendMessage u_2002 RC:TxtMsg", 5*time.Second)
+	select {
+	case msg := <-bridge.Messages():
+		if msg.ObjectName != "RC:TxtMsg" || msg.FromUserID != "u_2002" || msg.Content != `{"content":"hi"}` || msg.MessageUID != "m1" {
+			t.Fatalf("inbound via hub = %+v", msg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for inbound message via hub")
+	}
+}
+
+func TestRCHubAuthFailedDegradesAndFallsBack(t *testing.T) {
+	hubBin := buildRCHubBinary(t)
+	bridgeBin := buildFakeBridgeBinary(t)
+	hubRoot := t.TempDir()
+	logFile := filepath.Join(t.TempDir(), "bridge.log")
+	t.Setenv("RC_HUB_DIR", hubRoot)
+	t.Setenv(rchubattach.EnvSwitch, "1")
+	t.Setenv(rchubattach.EnvHubPath, hubBin)
+	t.Setenv("FAKE_BRIDGE_LOG", logFile)
+
+	creds := state.StoredCredentials{
+		NodeID: "u_1001", RongCloudUser: "u_1001", UnifiedAccount: true,
+		AppKey: "test-appkey", Token: "bad-token", ServerURL: "http://127.0.0.1:1",
+	}
+	var logBuf bytes.Buffer
+	var mu sync.Mutex
+	cfg := bridgeOpenConfig{
+		creds: creds, api: deviceapi.New("http://127.0.0.1:1"), version: "2.0.0",
+		bridgePath: bridgeBin, stderr: io.Discard, hubEnabled: true, logf: func(format string, args ...interface{}) {
+			mu.Lock()
+			defer mu.Unlock()
+			t.Logf(format, args...)
+			logBuf.WriteString(fmt.Sprintf(format, args...))
+			logBuf.WriteString("\n")
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	bridge, _, err := openRuntimeBridge(ctx, cfg)
+	accountDir := rchub.AccountDir(hubRoot, rchub.AccountKey("test-appkey", "u_1001"))
+	t.Cleanup(func() { stopRCHub(t, hubBin, accountDir) })
+	if bridge != nil {
+		_ = bridge.Close()
+	}
+	if err == nil {
+		t.Fatal("openRuntimeBridge with bad token succeeded, want error after degrade+fallback")
+	}
+	mu.Lock()
+	logs := logBuf.String()
+	mu.Unlock()
+	if !strings.Contains(logs, rchubattach.ReasonTokenRejected) {
+		t.Fatalf("logs missing token_rejected degrade: %s", logs)
+	}
+	if !strings.Contains(logs, "falling back to per-process sidecar") {
+		t.Fatalf("logs missing fallback notice: %s", logs)
+	}
+}
+
+func TestLegacyPathWhenSwitchDisabled(t *testing.T) {
+	bridgeBin := buildFakeBridgeBinary(t)
+	hubRoot := t.TempDir()
+	envFile := filepath.Join(t.TempDir(), "managed-env.txt")
+	logFile := filepath.Join(t.TempDir(), "bridge.log")
+	t.Setenv("RC_HUB_DIR", hubRoot)
+	t.Setenv(rchubattach.EnvSwitch, "0")
+	t.Setenv("FAKE_BRIDGE_ENV_FILE", envFile)
+	t.Setenv("FAKE_BRIDGE_LOG", logFile)
+
+	creds := state.StoredCredentials{
+		NodeID: "u_1001", RongCloudUser: "u_1001", UnifiedAccount: true,
+		AppKey: "test-appkey", Token: "good-token", ServerURL: "http://127.0.0.1:1",
+	}
+	cfg := bridgeOpenConfig{
+		creds: creds, api: deviceapi.New("http://127.0.0.1:1"), version: "2.0.0",
+		bridgePath: bridgeBin, stderr: io.Discard, hubEnabled: false, logf: t.Logf,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	bridge, self, err := openRuntimeBridge(ctx, cfg)
+	if err != nil {
+		t.Fatalf("openRuntimeBridge(legacy): %v", err)
+	}
+	defer func() { _ = bridge.Close() }()
+	if _, ok := bridge.(*rongcloudbridge.Bridge); !ok {
+		t.Fatalf("bridge type = %T, want *rongcloudbridge.Bridge", bridge)
+	}
+	if self != "u_1001" {
+		t.Fatalf("selfUserID=%q, want u_1001", self)
+	}
+	if data, err := os.ReadFile(envFile); err == nil && strings.TrimSpace(string(data)) == "1" {
+		t.Fatalf("legacy sidecar got AGENTSBB_BRIDGE_MANAGED=1, want unset")
+	}
+	if entries, err := os.ReadDir(hubRoot); err == nil && len(entries) > 0 {
+		t.Fatalf("legacy path created hub dirs: %v", entries)
+	}
+	waitFileContains(t, logFile, "connect token=good-token cts=0 team=false", 5*time.Second)
+	sendCtx, sendCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer sendCancel()
+	if err := bridge.SendPrivate(sendCtx, "u_2002", "RC:TxtMsg", `{"content":"hi"}`); err != nil {
+		t.Fatalf("legacy SendPrivate: %v", err)
+	}
+}

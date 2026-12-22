@@ -90,8 +90,9 @@ func main() {
 	root.Version = version
 	root.SetVersionTemplate("{{.Version}}\n")
 
-	var bridgePath string
+	var bridgePath, hubPath string
 	root.PersistentFlags().StringVar(&bridgePath, "bridge-path", "", "path to the RongCloud bridge executable (or set AGENTSBB_RONGCLOUD_BRIDGE)")
+	root.PersistentFlags().StringVar(&hubPath, "hub-path", "", "path to the agentsbb-rc-hub executable (or set AGENTSBB_RC_HUB_PATH)")
 
 	doctor := &cobra.Command{
 		Use:   "doctor",
@@ -114,6 +115,14 @@ func main() {
 				return fmt.Errorf("rongcloud bridge ping failed: %w", err)
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "rongcloud bridge: ok")
+			creds, _ := loadDeviceCredentials()
+			hubCtx, hubCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			hubStatus, hubWarn := probeRCHubStatus(hubCtx, creds)
+			hubCancel()
+			if hubWarn != "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "rc-hub: %s\n", hubWarn)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "rc hub: %s\n", formatRCHubStatus(hubStatus))
 			return nil
 		},
 	}
@@ -537,9 +546,35 @@ func main() {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			output, _ := cmd.Flags().GetString("output")
+			if output == "" {
+				output = "text"
+			}
+			if output != "text" && output != "json" {
+				return fmt.Errorf("unsupported --output %q (want text or json)", output)
+			}
 			creds, err := state.DefaultKeystore().Load()
 			if err != nil {
 				return err
+			}
+			paths := daemon.DefaultPaths()
+			report := daemon.Status(paths)
+			if scope := currentOpsScope(); scope != "" {
+				report.Agents = filterStatusAgents(report.Agents, scope)
+			}
+			if output == "json" {
+				hubCtx, hubCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				rcHub, hubWarn := probeRCHubStatus(hubCtx, creds)
+				hubCancel()
+				if hubWarn != "" {
+					fmt.Fprintf(cmd.ErrOrStderr(), "rc-hub: %s\n", hubWarn)
+				}
+				payload, err := buildStatusJSON(creds, report, rcHub)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), string(payload))
+				return nil
 			}
 			if creds == nil {
 				fmt.Fprintln(cmd.OutOrStdout(), "not registered; run agentsbb register or pair first")
@@ -550,15 +585,11 @@ func main() {
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "node: %s\nserver: %s\ntoken: %s\n", creds.NodeID, creds.ServerURL, tokenState)
 			}
-			paths := daemon.DefaultPaths()
-			report := daemon.Status(paths)
-			if scope := currentOpsScope(); scope != "" {
-				report.Agents = filterStatusAgents(report.Agents, scope)
-			}
 			fmt.Fprint(cmd.OutOrStdout(), daemon.FormatStatus(report, paths))
 			return nil
 		},
 	}
+	statusCmd.Flags().String("output", "text", "Output format: text or json")
 	root.AddCommand(statusCmd)
 
 	var logLines int
@@ -795,10 +826,10 @@ func runSupervisorCommand(cmd *cobra.Command, model string) error {
 		AgentCliInfoProbe: agentinfo.NewProbe(agentinfo.Options{
 			Logf: func(message string) { fmt.Fprintln(cmd.ErrOrStderr(), message) },
 		}),
-		API:    client,
-		Spawn:  supervisor.ExecSpawner(exe),
-		Stdout: cmd.OutOrStdout(),
-		Stderr: cmd.ErrOrStderr(),
+		API:             client,
+		Spawn:           supervisor.ExecSpawner(exe),
+		Stdout:          cmd.OutOrStdout(),
+		Stderr:          cmd.ErrOrStderr(),
 		OnStarted:       writeSupervisorState,
 		OnAgentsChanged: writeSupervisorState,
 		OnStopped:       clearOwnState,

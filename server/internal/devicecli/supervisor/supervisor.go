@@ -32,9 +32,9 @@ const (
 	HealthyUptime        = 60 * time.Second
 	// Keep permission changes close to real time: the control poll is what
 	// delivers allowFs updates from the server to the device snapshot.
-	DefaultControlPoll   = 3 * time.Second
-	opsAgentName         = "ops"
-	superWagieAgentName  = "superwagie"
+	DefaultControlPoll  = 3 * time.Second
+	opsAgentName        = "ops"
+	superWagieAgentName = "superwagie"
 )
 
 type API interface {
@@ -568,7 +568,7 @@ func (s *Supervisor) newManagedAgentLocked(
 		NodeID: node.NodeID, Token: node.Token, CredentialID: node.CredentialID,
 		DeviceSecret: node.DeviceSecret, ServerURL: s.opts.ServerURL,
 		MachineID: node.MachineID, UnifiedAccount: node.UnifiedAccount,
-		AgentTargetID: node.AgentTargetID,
+		AgentTargetID: node.AgentTargetID, RongCloudUser: node.RongCloudUser,
 	}
 	desired := "running"
 	var seenVersion *int
