@@ -71,4 +71,22 @@ func CleanupStaleUpdateArtifacts() {
 		exePath = resolved
 	}
 	_ = os.Remove(exePath + oldBinarySuffix)
+	// === KF-BEGIN (2c7e4b9a-6d1f-4a83-9e52-7b0d3f61c8a4) ===
+	// KF: multi-file updates also leave sidecar backups if a running hub/bridge
+	// could not be removed on success; reclaim any same-directory leftovers.
+	kfCleanupStaleUpdateArtifactsInDir(filepath.Dir(exePath))
+	// === KF-END (9a41d6e3-1b58-4c72-8f03-5e9c2d7a6b18) ===
 }
+
+// === KF-BEGIN (41f5c8a9-3d72-4b16-9e05-6c8a2f4d7b31) ===
+func kfCleanupStaleUpdateArtifactsInDir(dir string) {
+	matches, err := filepath.Glob(filepath.Join(dir, "*.kf-old-*"))
+	if err != nil {
+		return
+	}
+	for _, match := range matches {
+		_ = os.Remove(match)
+	}
+}
+
+// === KF-END (8d2b7e64-5a19-4c83-b7f0-1e4a6c9d3f57) ===

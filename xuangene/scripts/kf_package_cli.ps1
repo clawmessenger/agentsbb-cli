@@ -45,8 +45,24 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ReleaseBase,
     [string]$ReleasesDir,
+    [string]$PrebuiltDir,
     [switch]$Publish
 )
+
+$RcHubPlatforms = @("windows-amd64", "linux-amd64", "linux-arm64", "darwin-arm64")
+
+function Get-KfPrebuiltFile {
+    param([string]$Kind, [string]$TargetGOOS, [string]$TargetGOARCH, [string]$FileName)
+    if ([string]::IsNullOrWhiteSpace($PrebuiltDir)) {
+        throw "PrebuiltDir is required: pass -PrebuiltDir with hub-<os>-<arch> and bridge-<os>-<arch> artifact dirs."
+    }
+    $Dir = Join-Path $PrebuiltDir "$Kind-$TargetGOOS-$TargetGOARCH"
+    $Path = Join-Path $Dir $FileName
+    if (-not (Test-Path -LiteralPath $Path)) {
+        throw "Missing prebuilt $Kind binary for $TargetGOOS/$TargetGOARCH (${Path})"
+    }
+    return (Resolve-Path -LiteralPath $Path).Path
+}
 
 $ErrorActionPreference = "Stop"
 
@@ -294,13 +310,29 @@ function Build-Package {
     & go build -ldflags $Ldflags -o $OutputPath ./cmd/xuangene
     if ($LASTEXITCODE -ne 0) { throw "go build failed for $TargetGOOS/$TargetGOARCH" }
 
+    if ($RcHubPlatforms -contains $PackageSuffix) {
+        $HubName = if ($TargetGOOS -eq "windows") { "agentsbb-rc-hub.exe" } else { "agentsbb-rc-hub" }
+        $BridgeName = if ($TargetGOOS -eq "windows") { "agentsbb-rongcloud-bridge.exe" } else { "agentsbb-rongcloud-bridge" }
+        $HubSrc = Get-KfPrebuiltFile "hub" $TargetGOOS $TargetGOARCH $HubName
+        $BridgeSrc = Get-KfPrebuiltFile "bridge" $TargetGOOS $TargetGOARCH $BridgeName
+        Copy-Item -LiteralPath $HubSrc -Destination (Join-Path $BuildDir $HubName) -Force
+        Copy-Item -LiteralPath $BridgeSrc -Destination (Join-Path $BuildDir $BridgeName) -Force
+        $ArchiveFiles = @(
+            $OutputPath,
+            (Join-Path $BuildDir $HubName),
+            (Join-Path $BuildDir $BridgeName)
+        )
+    } else {
+        $ArchiveFiles = @($OutputPath)
+    }
+
     if ($ArchiveExt -eq "zip") {
-        Compress-Archive -Path $OutputPath -DestinationPath $OutArchive -Force
+        Compress-Archive -Path $ArchiveFiles -DestinationPath $OutArchive -Force
     } else {
         # Prebuilt host-side helper (scripts/kf_tar.go): bsdtar writes 0666.
-        # Entry lands at the archive root as `xuangene`, matching
-        # extractBinaryFromTarGz's filepath.Base match, and mode is 0755.
-        & $KfTarExe $OutArchive $OutputPath
+        # Entries land at the archive root with explicit 0755 modes, matching
+        # the updater's filepath.Base whitelist.
+        & $KfTarExe $OutArchive @ArchiveFiles
         if ($LASTEXITCODE -ne 0) { throw "tar failed for $TargetGOOS/$TargetGOARCH" }
     }
     Remove-Item -LiteralPath $BuildDir -Recurse -Force
@@ -357,18 +389,21 @@ finally {
 # archives were 0666 while the packer looked right, and only a service-side
 # chmod hid it. Warn for local builds; refuse to publish. A missing tar or an
 # empty listing must warn too -- an unrun check is not a pass.
-$ExecProbe = Get-ChildItem -Path $ReleaseDir -Filter "*-linux-amd64.tar.gz" | Select-Object -First 1
-if (-not $ExecProbe) {
-    Write-Warning "Cannot verify archive exec bit: no *-linux-amd64.tar.gz in $ReleaseDir."
-} elseif (-not (Get-Command tar -ErrorAction SilentlyContinue)) {
+if (-not (Get-Command tar -ErrorAction SilentlyContinue)) {
     Write-Warning "Cannot verify archive exec bit: tar is not in PATH."
 } else {
-    $Header = & tar -tvf $ExecProbe.FullName 2>$null | Select-Object -First 1
-    if (-not $Header) {
-        Write-Warning "Cannot verify archive exec bit: tar produced no listing for $($ExecProbe.Name)."
-    } elseif ($Header -notmatch '^-rwx') {
-        Write-Warning "Archive exec bit missing: $($ExecProbe.Name) -> $Header"
-        if ($Publish) { throw "refusing to publish archives without the exec bit" }
+    foreach ($TarArchive in @(Get-ChildItem -Path $ReleaseDir -Filter "*-*.tar.gz")) {
+        $Listing = @(& tar -tvf $TarArchive.FullName 2>$null)
+        if ($Listing.Count -eq 0) {
+            Write-Warning "Cannot verify archive exec bit: tar produced no listing for $($TarArchive.Name)."
+            continue
+        }
+        foreach ($Header in $Listing) {
+            if ($Header -notmatch '^-rwx') {
+                Write-Warning "Archive exec bit missing: $($TarArchive.Name) -> $Header"
+                if ($Publish) { throw "refusing to publish archives without the exec bit" }
+            }
+        }
     }
 }
 
@@ -408,13 +443,16 @@ foreach ($Line in $Lines) {
     }
     $EntryOS = $Matches[1]
     if ($EntryOS -eq "darwin") { $EntryOS = "macos" }
+    $EntryKey = "$($Matches[1])-$($Matches[2])"
     $EntryFormat = if ($Matches[3] -eq "zip") { "zip" } else { "tar.gz" }
+    $EntryRcHub = if ($RcHubPlatforms -contains $EntryKey) { "available" } else { "unavailable" }
     $ArtifactEntries += [ordered]@{
         os     = $EntryOS
         arch   = $Matches[2]
         format = $EntryFormat
         file   = $FileName
         sha256 = $Hash
+        rc_hub = $EntryRcHub
     }
 }
 $ArtifactManifest = [ordered]@{

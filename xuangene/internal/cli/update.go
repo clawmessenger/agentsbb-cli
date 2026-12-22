@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -361,6 +360,12 @@ func updateDownloadTimeoutOrDefault(timeout time.Duration) time.Duration {
 	return timeout
 }
 
+// === KF-BEGIN (7d0e4a63-2b95-4c8f-a1e7-5f3c9d6b8e20) ===
+// kfFetchURLMaxBytes caps archive/manifest downloads (256 MiB); var so tests
+// can lower it without allocating a large body.
+var kfFetchURLMaxBytes int64 = 256 << 20
+
+// === KF-END (f2b6c894-5d31-4e7a-b0c4-9a6e1f3d7c52) ===
 // fetchURLBytes does a GET with the given timeout and returns the response
 // body in full. Used for the checksum manifest (tiny) and the release
 // archive (single-digit MB). The checksum verification path requires buffered
@@ -378,7 +383,21 @@ func fetchURLBytes(url string, timeout time.Duration) ([]byte, error) {
 		return nil, &kfHTTPStatusError{StatusCode: resp.StatusCode, URL: url}
 		// === KF-END (6d8b2f53-0e29-4c84-b1f6-4a73d9e0b528) ===
 	}
-	return io.ReadAll(resp.Body)
+	// === KF-BEGIN (b3f82c41-7e6a-4d95-a0c1-8f2e6b7d4a39) ===
+	// KF: cap downloads (checksum manifest + release archive) so a bad channel
+	// cannot make the updater buffer unbounded bodies in memory.
+	if resp.ContentLength > kfFetchURLMaxBytes {
+		return nil, fmt.Errorf("response from %s too large: %d bytes (limit %d)", url, resp.ContentLength, kfFetchURLMaxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, kfFetchURLMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > kfFetchURLMaxBytes {
+		return nil, fmt.Errorf("response from %s exceeds %d byte limit", url, kfFetchURLMaxBytes)
+	}
+	return data, nil
+	// === KF-END (e4a97d26-3c50-4b18-9d7f-6a2c5e8b1f03) ===
 }
 
 // UpdateViaDownload downloads the latest release binary from GitHub and replaces
@@ -447,55 +466,14 @@ func UpdateViaDownloadWithTimeout(targetVersion string, downloadTimeout time.Dur
 		return "", fmt.Errorf("verify download: %w", err)
 	}
 
-	// Extract the binary from the archive.
-	binaryName := "xuangene"
-	if runtime.GOOS == "windows" {
-		binaryName = "xuangene.exe"
-	}
-	var binaryData []byte
-	if runtime.GOOS == "windows" {
-		binaryData, err = extractBinaryFromZip(bytes.NewReader(archiveData), binaryName)
-	} else {
-		binaryData, err = extractBinaryFromTarGz(bytes.NewReader(archiveData), binaryName)
-	}
-	if err != nil {
-		return "", fmt.Errorf("extract binary: %w", err)
-	}
-
-	// Atomic replace: write to temp file, then rename over the original.
-	dir := filepath.Dir(exePath)
-	tmpFile, err := os.CreateTemp(dir, "xuangene-update-*")
-	if err != nil {
-		return "", fmt.Errorf("create temp file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-
-	if _, err := tmpFile.Write(binaryData); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
-		return "", fmt.Errorf("write temp file: %w", err)
-	}
-	tmpFile.Close()
-
-	// Preserve original file permissions.
-	info, err := os.Stat(exePath)
-	if err != nil {
-		os.Remove(tmpPath)
-		return "", fmt.Errorf("stat original binary: %w", err)
-	}
-	if err := os.Chmod(tmpPath, info.Mode()); err != nil {
-		os.Remove(tmpPath)
-		return "", fmt.Errorf("chmod temp file: %w", err)
-	}
-
-	// Replace the original binary. On Windows this moves the running executable
-	// aside first; on Unix a plain rename over the running inode is fine.
-	// === KF-BEGIN (7d4e9a15-c83b-4f60-9b27-6e51a0dc3f84) ===
-	// KF: a failed replace keeps the download when it is the only asset left.
-	if err := kfInstallDownloadedBinary(tmpPath, exePath); err != nil {
+	// === KF-BEGIN (9e3a7c41-5b62-4d18-8f70-2a6c9e41b7d3) ===
+	// KF: extract the whitelisted binaries (xuangene + hub/bridge on rc_hub
+	// available platforms), run `agentsbb-rc-hub stop --all` when a hub binary
+	// is present, then replace all files as one transaction with rollback.
+	if err := kfInstallDownloadedArchive(exePath, archiveData); err != nil {
 		return "", err
 	}
-	// === KF-END (b18f5c72-3e94-4a67-8d05-cf2e7b49a36d) ===
+	// === KF-END (4b8d2e65-7c13-49a0-b5f2-6d9e3a71c8f4) ===
 
 	return fmt.Sprintf("Downloaded %s and replaced %s", assetName, exePath), nil
 }

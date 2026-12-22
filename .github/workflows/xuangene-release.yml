@@ -1,9 +1,12 @@
 name: xuangene release
 
-# 同一 tag `agentsbb-vX.Y.Z` 同时触发 agentsbb-release.yml 与 xuangene-release.yml；
-# 本 workflow 只产 xuangene-cli 归档 artifact，不写 GitHub Release，资产名与
+# 同一 tag `agentsbb-vX.Y.Z` 同时触发 agentsbb-release.yml 与 xuangene-release.yml。
+# 本 workflow 只产 xuangene-cli 归档 artifact，不发 GitHub Release，资产名与
 # agentsbb 的 agentsbb-*/SHA256SUMS 不冲突。
-# 打 tag 前需在 GitHub repo 设置变量 XUANGENE_RELEASE_BASE（真实 https release base）；
+# 4 个 rc-hub 可用平台（windows/amd64、linux/amd64、linux/arm64、darwin/arm64）
+# 由原生 runner 分别构建 hub 与 bridge，再在 windows package job 聚合成 6 平台归档；
+# 其余 2 平台（windows/arm64、darwin/amd64）只装 xuangene，manifest rc_hub=unavailable。
+# 发 tag 前需在 GitHub repo 设置变量 XUANGENE_RELEASE_BASE（真实 https release base）；
 # 为空或非 https 时 package job 直接失败，不把任何占位/内网地址烘焙进产物。
 on:
   push:
@@ -32,8 +35,81 @@ jobs:
       - name: Test
         run: go test -timeout 30m ./...
 
-  package:
+  build:
     needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            goos: windows
+            goarch: amd64
+            ext: .exe
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            ext: ""
+          - os: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+            ext: ""
+          - os: macos-15
+            goos: darwin
+            goarch: arm64
+            ext: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Resolve hub version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^agentsbb-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag '$tag' is not agentsbb-v<major>.<minor>.<patch>"
+            exit 1
+          fi
+          echo "hub_version=${tag#agentsbb-v}" >> "$GITHUB_OUTPUT"
+          echo "building hub ${{ matrix.goos }}/${{ matrix.goarch }} version ${tag#agentsbb-v}"
+      - name: Build RongCloud bridge
+        run: pnpm --filter @quukk/agentsbb-sidecar build:bridge
+      - name: Upload bridge artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bridge-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: packages/agentsbb-sidecar/dist/agentsbb-rongcloud-bridge${{ matrix.ext }}
+          if-no-files-found: error
+      - name: Build rc-hub
+        working-directory: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../hub-stage
+          CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -buildvcs=false -trimpath \
+            -ldflags "-s -w -X main.version=${{ steps.version.outputs.hub_version }}" \
+            -o ../hub-stage/agentsbb-rc-hub${{ matrix.ext }} ./cmd/agentsbb-rc-hub
+      - name: Upload hub artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hub-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: hub-stage/agentsbb-rc-hub${{ matrix.ext }}
+          if-no-files-found: error
+
+  package:
+    needs: [test, build]
     runs-on: windows-latest
     defaults:
       run:
@@ -44,6 +120,16 @@ jobs:
         with:
           go-version-file: xuangene/go.mod
           cache-dependency-path: xuangene/go.sum
+      - name: Download hub artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "hub-*"
+          path: ${{ runner.temp }}/kf-prebuilt
+      - name: Download bridge artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "bridge-*"
+          path: ${{ runner.temp }}/kf-prebuilt
       - name: Resolve version and release base
         id: version
         env:
@@ -72,9 +158,11 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP "kf-cli-release"
           Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $prebuilt = Join-Path $env:RUNNER_TEMP "kf-prebuilt"
           & .\xuangene\scripts\kf_package_cli.ps1 `
             -Version "${{ steps.version.outputs.value }}" `
             -ReleaseBase "${{ steps.version.outputs.base }}" `
+            -PrebuiltDir $prebuilt `
             -ReleasesDir $out -Publish
       - name: Smoke packaged version
         shell: pwsh
@@ -85,6 +173,29 @@ jobs:
           $smoke = Join-Path $env:RUNNER_TEMP "kf-cli-smoke"
           Remove-Item -Recurse -Force $smoke -ErrorAction SilentlyContinue
           Expand-Archive -LiteralPath $zip -DestinationPath $smoke
+          foreach ($name in @("agentsbb-rc-hub.exe", "agentsbb-rongcloud-bridge.exe")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $smoke $name))) {
+              throw "windows-amd64 zip missing $name"
+            }
+          }
+          $tarPath = Join-Path $env:RUNNER_TEMP "kf-cli-release\$ver\xuangene-cli-$verNum-linux-amd64.tar.gz"
+          $entries = @(& tar -tzf $tarPath)
+          if ($entries.Count -ne 3) {
+            throw "linux-amd64 tar entries = $($entries.Count), want 3 ($($entries -join ', '))"
+          }
+          $manifestPath = Join-Path $env:RUNNER_TEMP "kf-cli-release\$ver\manifest.json"
+          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          if ($manifest.artifacts.Count -ne 6) {
+            throw "manifest artifacts = $($manifest.artifacts.Count), want 6"
+          }
+          foreach ($artifact in $manifest.artifacts) {
+            if ($artifact.rc_hub -notin @("available", "unavailable")) {
+              throw "manifest artifact $($artifact.file) has invalid rc_hub '$($artifact.rc_hub)'"
+            }
+          }
+          if (@($manifest.artifacts | Where-Object { $_.rc_hub -eq "available" }).Count -ne 4) {
+            throw "manifest rc_hub=available count must be 4"
+          }
           $smokeHome = Join-Path $env:RUNNER_TEMP "kf-cli-smoke-home"
           New-Item -ItemType Directory -Force -Path $smokeHome | Out-Null
           $env:HOME = $smokeHome
