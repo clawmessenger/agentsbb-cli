@@ -360,6 +360,12 @@ func updateDownloadTimeoutOrDefault(timeout time.Duration) time.Duration {
 	return timeout
 }
 
+// === KF-BEGIN (7d0e4a63-2b95-4c8f-a1e7-5f3c9d6b8e20) ===
+// kfFetchURLMaxBytes caps archive/manifest downloads (256 MiB); var so tests
+// can lower it without allocating a large body.
+var kfFetchURLMaxBytes int64 = 256 << 20
+
+// === KF-END (f2b6c894-5d31-4e7a-b0c4-9a6e1f3d7c52) ===
 // fetchURLBytes does a GET with the given timeout and returns the response
 // body in full. Used for the checksum manifest (tiny) and the release
 // archive (single-digit MB). The checksum verification path requires buffered
@@ -377,7 +383,21 @@ func fetchURLBytes(url string, timeout time.Duration) ([]byte, error) {
 		return nil, &kfHTTPStatusError{StatusCode: resp.StatusCode, URL: url}
 		// === KF-END (6d8b2f53-0e29-4c84-b1f6-4a73d9e0b528) ===
 	}
-	return io.ReadAll(resp.Body)
+	// === KF-BEGIN (b3f82c41-7e6a-4d95-a0c1-8f2e6b7d4a39) ===
+	// KF: cap downloads (checksum manifest + release archive) so a bad channel
+	// cannot make the updater buffer unbounded bodies in memory.
+	if resp.ContentLength > kfFetchURLMaxBytes {
+		return nil, fmt.Errorf("response from %s too large: %d bytes (limit %d)", url, resp.ContentLength, kfFetchURLMaxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, kfFetchURLMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > kfFetchURLMaxBytes {
+		return nil, fmt.Errorf("response from %s exceeds %d byte limit", url, kfFetchURLMaxBytes)
+	}
+	return data, nil
+	// === KF-END (e4a97d26-3c50-4b18-9d7f-6a2c5e8b1f03) ===
 }
 
 // UpdateViaDownload downloads the latest release binary from GitHub and replaces
