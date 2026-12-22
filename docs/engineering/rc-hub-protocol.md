@@ -236,7 +236,7 @@
 3. **attach**：连接 endpoint + `hello`，单次预算 2s（socket 连接 + 握手响应；hub 侧独立握手上限 5s）；结果为 `unauthorized` 时重读一次 `hub.token` 后重试一次（覆盖 hub 重启轮换 token）；成功后等待 `connected`（在 attach 预算内），未就绪也已完成订阅挂接，可继续等事件或按调用方要求降级。
 4. 失败 → **ensure**：以 detached 方式拉起 `agentsbb-rc-hub serve --dir <account-dir> --bridge-path <bridge-path> [--idle-timeout 60s]`（凭据不写 argv、只经 IPC），最多等 10s（轮询 `hub.json`/endpoint 每 100ms），期间反复尝试 attach；`serve` 若因锁被占 exit 3 则说明已有 hub 胜出，继续 attach 既有 hub。
 5. 超过 10s 仍失败 → 记降级 reason 并走回退路径：xuangene 纯轮询（12s）；agentsbb `AGENTSBB_RC_HUB=0` 或失败时按既有每进程 sidecar 路径（内置 bridge）回退或报错（POC 默认开关 0）。
-6. 客户端重连退避：0.5s 起指数退避至 30s + jitter；连续 5 次快速失败后降为 60s 一次并记日志，避免 fork 风暴。
+6. 客户端重连退避：0.5s 起指数退避至 30s + jitter；连续 5 次快速失败后降为 60s 一次并记日志，避免 fork 风暴。（2026-12-23 澄清，见 §14.4）
 
 ### 8.2 hub 生命周期
 
@@ -371,6 +371,19 @@ v6 §4.6 初始 12 个，其中 `token_mismatch` 在 S1 评审修订中移除（
 - Unix：bridge 以 `Setpgid`（Linux 另带 `Pdeathsig=SIGKILL`）启动，`Close` 时 `kill(-pgid, SIGKILL)` 回收整个进程组（含孙进程）。
 - Windows：使用 Job Object（`KILL_ON_JOB_CLOSE`），`OpenProcess`/`AssignProcessToJobObject` 失败 fail-closed。**已知残余风险**：Job 在 `Start` 后 Assign，存在极短窗口内 bridge 派生孙进程逃逸 Job；bridge 为 Node SEA，正常不派生孙进程。自动化测试改为 ready 后 spawn 子进程验证 Job 回收；`CREATE_SUSPENDED` + assign + `ResumeThread` 记后续可选改进，不阻塞 S2b。
 - 真机证据：Windows Job 回收日志与 idle 60s 实机观测在 PR #10 证据矩阵补齐；跨 OS 用户拒绝真机证据与 S4 真实融云无效/过期 token 码表实测列为 POC/发布前必验项。
+
+### 14.4 客户端 reattach 退避终表（§8.1.6 澄清，2026-12-23）
+
+- **适用范围**：agentsbb 客户端对「agentsbb ↔ hub」IPC 会话掉线后的 reattach 重连退避（§8.1.6 第 6 条）。与 §14.2 区分：§14.2 是 hub 管理 bridge 子进程（hub ↔ 融云侧）的退避终表；两层各自独立推进，互不共享 attempt。
+- **指数档**：attempt 1..7 基础间隔 `0.5s、1s、2s、4s、8s、16s、30s`；每档 ±20% 乘法抖动（uniform `[0.8, 1.2] × base`，结果不超过 30s 上限）。
+- **稳态档**：attempt ≥ 8 为 `60s` 稳态，不带抖动。
+- **快速失败定义**：一次 attach/连接尝试在 `<5s` 内失败（含 dial 失败、`hello` 返回错误响应、ensure 拉起 `serve` 因锁被占立即 exit 3 等）；等待 ensure 预算（10s）耗尽的超时不算快速失败。维护连续 `fastFail` 计数：快速失败 +1；非快速失败或 attach 成功清零。
+- **提前进入稳态**：`fastFail ≥ 5` 后，下一次及后续重试直接进入 60s 稳态（跳过尚未到达的指数档）。进入 60s 稳态时记一次 warn（含 attempt/间隔，日志脱敏）；之后每次 60s 重试可记 warn（≥60s 档，不刷屏）。
+- **清零**：连接成功后 attempt 与 `fastFail` 全部清零，回到 0.5s 起。
+- **同次澄清的 §8.1 关联口径**：
+  - `hello` 已返回业务错误响应时不进入 ensure（不 spawn、不轮询 10s），直接映射返回：`protocol_mismatch` → `protocol_mismatch`；`account_mismatch`/`invalid_params` → `invalid_config`；`unauthorized`（重读 `hub.token` 重试一次仍失败）→ `hub_unavailable`；`rate_limited`/`hub_busy` → `hub_unavailable`。仅连接级失败（dial 失败、`hub.json` 不存在、等待就绪超时）才进入 ensure。
+  - 运行期同 token `auth_failed` 重试一次仍失败：不关闭 transport；置会话降级标记 `tokenRejected`，该 client 后续 `auth_failed` 不再重复打日志、不再调用 `updateToken`；`status`/`doctor` 的 `degradeReason` 映射为 `token_rejected`（`connectionState` 仍为 `auth_failed`），发送接口返回明确错误；attach 阶段同 token 重试失败仍降级 `token_rejected` 并回退旧每进程 sidecar。
+- **验收**：attempt 1..8 档、jitter 上下界、`fastFail=5` 触发 60s 稳态、非快速失败清零 `fastFail`、成功清零；`hello` 业务错误场景 `spawnHub` 调用次数 = 0 且 reason 映射正确；运行期二次 `auth_failed` 只记一次日志、无再次 `updateToken`、`degradeReason=token_rejected`。
 
 ---
 
