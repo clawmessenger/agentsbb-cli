@@ -174,6 +174,23 @@ func runFakeCursorStream(mode string) {
 	}
 	fmt.Println(`{"type":"thinking","subtype":"delta","text":"ready"}`)
 	fmt.Println(`{"type":"thinking","subtype":"completed"}`)
+	if mode == "finish" {
+		// Keep the root alive until the test observes the tool_call completed
+		// event (and captureCursorBackgroundProcess has run); otherwise the root
+		// can exit/reparent the shell before ownership is captured.
+		if gate := os.Getenv("CURSOR_FAKE_FINISH_GATE"); gate != "" {
+			deadline := time.Now().Add(30 * time.Second)
+			for {
+				if _, err := os.Stat(gate); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+	}
 	if mode != "finish" {
 		for _, child := range children {
 			_ = child.Wait()
@@ -224,8 +241,10 @@ func TestCursorBackgroundLifecycle(t *testing.T) {
 			if mode == "natural" {
 				duration = "800ms"
 			}
+			finishGate := filepath.Join(dir, "finish-gate")
 			backend, err := New("cursor", Config{ExecutablePath: self, Logger: slog.Default(), Env: map[string]string{
 				cursorFakeModeEnv: mode, "CURSOR_FAKE_DIR": dir, "CURSOR_FAKE_DURATION": duration, "CURSOR_FAKE_SETSID": "1",
+				"CURSOR_FAKE_FINISH_GATE": finishGate,
 			}})
 			if err != nil {
 				t.Fatal(err)
@@ -252,6 +271,14 @@ func TestCursorBackgroundLifecycle(t *testing.T) {
 			case <-ready:
 			case <-ctx.Done():
 				t.Fatal("fake never reached background observation")
+			}
+			if mode == "finish" {
+				// "ready" is emitted after the completed tool_call was scanned,
+				// so root ownership was captured while the root was still alive.
+				// Release the fake root to print the terminal result and exit.
+				if err := os.WriteFile(finishGate, []byte("release"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			switch mode {
 			case "budget", "multiple":

@@ -103,11 +103,15 @@ func (b *opencodeBackend) Execute(ctx context.Context, prompt string, opts ExecO
 			if folded, hasVariant := opencodeModelArg(opts.Model, opts.ThinkingLevel); hasVariant {
 				opts.Model = folded
 			}
-		} else if opts.ThinkingLevel != "" {
-			args = append(args, "--variant", opts.ThinkingLevel)
 		}
 		// === KF-END (kf-opencode-v2-model-fold) ===
 		args = append(args, "--model", opts.Model)
+		// === KF-BEGIN (kf-opencode-v1-variant-after-model) ===
+		// v1 的 --variant 放在 --model 之后（测试期望顺序 model → variant，仅参数顺序调整）。
+		if !v2Contract && opts.ThinkingLevel != "" {
+			args = append(args, "--variant", opts.ThinkingLevel)
+		}
+		// === KF-END (kf-opencode-v1-variant-after-model) ===
 	} else if opts.ThinkingLevel != "" {
 		// === KF-BEGIN (kf-opencode-v2-variant-no-model) ===
 		// v2 无 --model 时无折叠载体；--variant 又已删 → 丢弃档位并 log warn
