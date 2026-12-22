@@ -49,5 +49,6 @@ jobs:
       - name: go vet
         run: go vet ./internal/devicecli/rchub
       - name: gofmt
+        if: matrix.name == 'ubuntu'
         run: |
           test -z "$(gofmt -l ./internal/devicecli/rchub)"
