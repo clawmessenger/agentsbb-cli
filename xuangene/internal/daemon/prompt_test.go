@@ -1868,7 +1868,8 @@ func TestBuildPrompt_InterventionMessageAppended(t *testing.T) {
 		t.Errorf("prompt missing intervention warning\n---\n%s", out)
 	}
 	// 必须出现在"评论历史指引"之后（提示词尾部）
-	idxHist := strings.Index(out, "For comment history, follow the rule in your runtime workflow file")
+	// 锚点用稳定前缀（MUL-6984 已把整句改为 "For comment history, workflow step 2 applies."）。
+	idxHist := strings.Index(out, "For comment history,")
 	idxMsg := strings.Index(out, "**用户实时干预消息**")
 	if idxHist == -1 || idxMsg == -1 || idxHist > idxMsg {
 		t.Errorf("intervention block must be appended AFTER the comment-history pointer\n---\n%s", out)
