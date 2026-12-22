@@ -33,10 +33,15 @@ cd agentsbb_cli
 
 ## 发布流程
 
+0. 打 tag 前，发布 owner 在 GitHub 仓库 Settings → Secrets and variables → Actions →
+   Variables 设置 `XUANGENE_RELEASE_BASE` 为真实 https release base（不要写入仓库
+   文件或文档）。为空、或不是 `https://` 开头时，`xuangene-release.yml` 的 package
+   job 直接失败，不产出任何带占位/默认地址的二进制。
 1. 打并推送 tag `agentsbb-vX.Y.Z`。
-2. GitHub Actions `xuangene-release.yml`（windows-latest / pwsh）：
-   - 解析 tag 去掉 `agentsbb-` 前缀，得到 `vX.Y.Z`；
-   - 在 `xuangene/` 运行 `go test ./...`；
+2. GitHub Actions `xuangene-release.yml`（测试 job 在 ubuntu-latest；打包 job 在
+   windows-latest / pwsh，依赖测试 job）：
+   - 测试 job 在 `xuangene/` 运行 `go test ./...`（Linux 环境无 Windows 平台基线失败）；
+   - 打包 job 解析 tag 去掉 `agentsbb-` 前缀得到 `vX.Y.Z`，并读取 `XUANGENE_RELEASE_BASE`；
    - 运行 `kf_package_cli.ps1 -Publish` 到临时 ReleasesDir，产出 6 平台归档与三份清单；
    - 上传 artifact，不写任何本机/发布机目录。
 3. 发布机（或自托管 runner）拉取该 commit / artifact 后执行 `-Publish` 写正式

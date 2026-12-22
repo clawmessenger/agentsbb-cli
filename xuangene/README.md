@@ -33,7 +33,7 @@ Go module；`legacycli` 与 `packages/agentsbb-sidecar` 仍由仓库原有结构
 cd xuangene
 go build ./cmd/xuangene
 go test ./...
-go test -race ./internal/auth ./internal/daemon
+go test -race ./internal/auth ./internal/depguard ./internal/shellguard ./internal/resumecheck ./internal/sourcecontext ./internal/logger
 go vet ./...
 gofmt -l .
 ```

@@ -24,8 +24,14 @@ jobs:
           cache-dependency-path: xuangene/go.sum
       - name: Build
         run: go build -o /tmp/xuangene ./cmd/xuangene
-      - name: Test
+      - name: Test (ubuntu)
+        working-directory: xuangene
         run: go test ./...
+      - name: go test -race (key pure-logic packages)
+        working-directory: xuangene
+        run: |
+          go test -race ./internal/auth ./internal/depguard ./internal/shellguard \
+            ./internal/resumecheck ./internal/sourcecontext ./internal/logger
       - name: gofmt
         run: |
           test -z "$(gofmt -l .)"

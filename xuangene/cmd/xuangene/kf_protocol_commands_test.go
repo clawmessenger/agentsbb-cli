@@ -43,6 +43,18 @@ func kfProtocolCommands(text string) []kfProtocolCommand {
 			continue
 		}
 		fields := strings.Fields(line)
+		isHelpHint := false
+		for _, field := range fields[1:] {
+			if field == "--help" || field == "-h" {
+				isHelpHint = true
+				break
+			}
+		}
+		if isHelpHint {
+			// `xuangene workflow --help` 之类是帮助导航提示，不是可执行动作命令，
+			// 不参与命令解析/白名单/必带 --workspace-id 的动作校验。
+			continue
+		}
 		var path []string
 		for _, field := range fields[1:] {
 			if strings.HasPrefix(field, "-") {

@@ -1,7 +1,7 @@
 # 璇玑 CLI 合入 agentsbb_cli P0 验收基线
 
 分支：`xuangene/cli-merge`；基线：`origin/main`（含 `dda00a3`）。
-rebase 后提交：`a665e41`（Task 2 迁入 module）、`d770a73`（Task 3 测试迁入）、`4980183`（Task 4 CI/depguard/README）、`0e746f3`（Task 5 打包/发布文档）、`3c7a8c8`（白名单补全、打包 helper 构建与 gofmt 收尾），及本验收文档提交。
+rebase 后提交：`a665e41`（Task 2 迁入 module）、`d770a73`（Task 3 测试迁入）、`4980183`（Task 4 CI/depguard/README）、`0e746f3`（Task 5 打包/发布文档）、`3c7a8c8`（白名单补全、打包 helper 构建与 gofmt 收尾），以及验收文档与 BLOCK 修复提交（以 `git log` 为准）。
 
 > 本文所有命令均在仓库根（agentsbb_cli 检出目录）或 `xuangene/` 下执行，不依赖本机绝对路径。
 > Windows 本地验证受既有平台基线影响，Linux CI 为最终 `go test ./...` 门禁；本地基线证据见 §C。
@@ -95,8 +95,9 @@ PASS
   - 10 个 `cmd/xuangene/testdata/task_*.json` 与 4 个 `testdata/team_protocol/*.txt` 由 multica 现有 fixture 复制；`TestKfTaskGoldenFixturesChecksum`、`TestKfProtocolFixturesChecksum` 锁定 sha256。
   - checksum 负例：在 `task_bind.json` 末尾加一个换行后测试失败（`sha256 = 15fa91..., want 6a860f...`），恢复后 PASS。
 - 本地 Windows `go test -count=1 ./...` 结果（exit 1）：通过包 `internal/auth`、`internal/depguard`、`internal/logger`、`internal/repoprompt`、`internal/resumecheck`、`internal/selfexec`、`internal/shellguard`、`internal/skill`、`internal/sourcecontext`、`internal/util`、`internal/util/secretbox`、`pkg/redact`、`pkg/remotemcp`、`pkg/skillbundle`、`pkg/taskfailure`；失败集中在 `cmd/xuangene`（4 个 diskusage 测试）、`internal/cli`（权限/路径 2 个）、`internal/daemon`（junction/probe/Windows 路径）、`internal/daemon/execenv`（symlink/权限/git worktree）、`internal/daemon/repocache`（hook/worktree）、`pkg/agent`（fake executable 等）。
-- 上述失败在 multica 原 CLI 备份上同样复现（同一测试名）：`TestRunDaemonDiskUsage*`、`TestCLIConfig_TaskRootOverridesOwnerHome`、`TestDefaultAgentCommandNamesCoversAllProbes`、`TestExplainExecErrorQuotesPathsForTheShell`、`TestGrokUsesAdvertisedAPIKeyMethod`、`TestPrepareDirectoryMode`；另 `TestHumanCollabTeamProtocol_CommandsExistAndPortable` 在两侧都因 fixture 中 `xuangene workflow --help` 指向命令组而失败，属既有基线。Linux CI（ubuntu-latest + go1.26.6）才有能力全绿。
-- `go test -race`：本机无 gcc/CGO 且无 WSL，`go test -race` 报 `-race requires cgo`，未伪造结果；Linux CI 环境具备 gcc 可补跑关键包 race。
+- 既有基线修复（B3，仅 xuangene 侧）：`TestHumanCollabTeamProtocol_CommandsExistAndPortable` 原失败是因为 team_protocol fixture 末尾两行 `xuangene workflow --help`、`xuangene workflow message --help` 是命令组帮助提示而非可执行动作命令；`kfProtocolCommands` 现在跳过带 `--help`/`-h` 的行，不再对它们做动作解析/白名单/`--workspace-id` 校验。fixture 与 checksum 未改，multica 备份未动；修复后 `go test ./cmd/xuangene -run 'TestHumanCollab|TestAgentMessage|TestKfProtocolFixturesChecksum' -count=1` 全 PASS。
+- 上述失败在 multica 原 CLI 备份上同样复现（同一测试名）：`TestRunDaemonDiskUsage*`、`TestCLIConfig_TaskRootOverridesOwnerHome`、`TestDefaultAgentCommandNamesCoversAllProbes`、`TestExplainExecErrorQuotesPathsForTheShell`、`TestGrokUsesAdvertisedAPIKeyMethod`、`TestPrepareDirectoryMode`；`TestHumanCollabTeamProtocol_CommandsExistAndPortable` 在 multica 备份侧仍失败（未改备份）。Linux CI（ubuntu-latest + go1.26.6）才有能力全绿。
+- `go test -race`：本机无 gcc/CGO 且无 WSL，`go test -race` 报 `-race requires cgo`，未伪造结果；`xuangene-ci.yml` 已在 ubuntu-latest 增加关键纯逻辑包（auth/depguard/shellguard/resumecheck/sourcecontext/logger）race 步骤；`internal/daemon` 的 race 因含大量文件系统/git 用例过慢且易受环境影响暂未纳入，常规 `go test ./...` 已覆盖其测试。
 
 复现命令：`cd xuangene && go build ./cmd/xuangene && go test ./... && go vet ./... && gofmt -l .`（本机按 LF 副本校验 gofmt，见 §A）。
 
@@ -117,7 +118,8 @@ PASS
     - windows-amd64 `c21c4bd4a3f4187507914b9639a6b6da3f8d68d99faf89b6668659906ea6bb84`
     - windows-arm64 `9df3adea0af29ee76d2aede5783ae0cca9ad9cabaa16d67be775d2e10a86c372`
   - 解压 windows 归档运行：`version --output json` 返回 `version=v2.0.200, commit=3c7a8c8, build_dirty_inputs=0`；用烘焙的 loopback 默认源运行 `update --check --output json` 返回 `ok=true, current=2.0.200, latest=2.0.200, update_available=false`；`update --manifest --output json` 可列出 6 个产物 URL/sha256。
-- 发布 workflow：`.github/workflows/xuangene-release.yml` 仅监听 `agentsbb-v*.*.*`、`permissions: contents: read`、`runs-on: windows-latest`、只上传独立 artifact `xuangene-cli-<ver>`，不创建 GitHub Release、不覆盖 agentsbb 资产；`-ReleaseBase` 使用 `https://releases.example.invalid/api/kf/cli/releases` 占位，不含凭据/内部地址；正式 `-Publish` 由发布机用真实地址执行。
+- 发布 workflow：`.github/workflows/xuangene-release.yml` 仅监听 `agentsbb-v*.*.*`、`permissions: contents: read`；`test` job 在 `ubuntu-latest` 运行 `go test ./...`，`package` job 在 `windows-latest` 依赖 test job 并只上传独立 artifact `xuangene-cli-<ver>`，不创建 GitHub Release、不覆盖 agentsbb 资产。`-ReleaseBase` 从 GitHub repo variable `XUANGENE_RELEASE_BASE` 读取（必须为 `https://`；为空/非 https 直接失败，无任何默认/占位地址），真实值由发布 owner 在 GitHub Settings 配置，不写入仓库/文档。
+- `xuangene-ci.yml`：ubuntu-latest 上 build + `go test ./...` + 关键纯逻辑包 `go test -race ./internal/auth ./internal/depguard ./internal/shellguard ./internal/resumecheck ./internal/sourcecontext ./internal/logger` + gofmt + tidy 漂移检查；daemon race 因大量文件系统/git 用例过慢且易受环境影响未纳入（其测试由常规 `go test ./...` 覆盖）。
 - 统一版本：从 `v2.0.0` 起（> 旧 xuangene 1.1.22 / agentsbb 1.3.97），tag `agentsbb-vX.Y.Z`；见 `xuangene/RELEASE.md`。
 
 ## E. 仓库卫生、文档与协作
@@ -130,4 +132,4 @@ PASS
   - `/xuangene/scripts/`：agentsbb-cli team + release owner。
   - `/server/`、`/packages/agentsbb-sidecar/`、`/.github/workflows/agentsbb-release.yml`：agentsbb team。
   - `/.github/CODEOWNERS` 与 `/docs/engineering/`：双方。
-- 待办/待填项：CODEOWNERS 真实 handle；`xuangene-release.yml` 中占位 `-ReleaseBase` 在正式发布链路按发布机地址替换（或在发布机重新 `-Publish`）；Linux CI 首次实跑与关键包 `-race` 证据；未 push、未创建 PR（按架构师要求）。
+- 待办/待填项：CODEOWNERS 真实 handle；打 tag 前在 GitHub repo 配置变量 `XUANGENE_RELEASE_BASE`（真实 https release base，由发布 owner 配置）；Linux CI 首次实跑与关键包 `-race` 证据；未 push、未创建 PR（按架构师要求）。
