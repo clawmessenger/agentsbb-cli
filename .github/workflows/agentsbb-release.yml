@@ -1,5 +1,6 @@
 # Publishes the unified AgentsBB CLI (Go binary with the RongCloud sidecar
-# embedded) via GitHub Releases.
+# embedded) and the matching per-platform rc-hub executable via GitHub
+# Releases.
 #
 # Trigger: pushing a tag named agentsbb-v*.*.* (for example agentsbb-v0.1.0).
 # This deliberately avoids the main release.yml trigger (v*.*.*) so the CLI can
@@ -42,14 +43,17 @@ jobs:
           - os: windows-latest
             name: windows-x64
             artifact: agentsbb-windows-x64.exe
+            hub: agentsbb-rc-hub-windows-x64.exe
             source: dist/agentsbb.exe
           - os: ubuntu-latest
             name: linux-x64
             artifact: agentsbb-linux-x64
+            hub: agentsbb-rc-hub-linux-x64
             source: dist/agentsbb
           - os: ubuntu-24.04-arm
             name: linux-arm64
             artifact: agentsbb-linux-arm64
+            hub: agentsbb-rc-hub-linux-arm64
             source: dist/agentsbb
           # darwin-x64 (Intel) dropped: GitHub retired the macos-13 Intel
           # runners, so that matrix entry queues forever. Intel Macs are not
@@ -61,6 +65,7 @@ jobs:
           - os: macos-15
             name: darwin-arm64
             artifact: agentsbb-darwin-arm64
+            hub: agentsbb-rc-hub-darwin-arm64
             source: dist/agentsbb
     runs-on: ${{ matrix.os }}
     steps:
@@ -79,7 +84,10 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26.x"
+          # Keep the Go toolchain pinned the same way as xuangene-release.yml
+          # (go-version-file) so the rc-hub assets are built from the same
+          # source and toolchain as the xuangene archive copies.
+          go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
       - name: Install dependencies
@@ -144,6 +152,24 @@ jobs:
           fi
           ls -l "$out"
 
+      # Same source, flags and tag-derived version as xuangene-release.yml
+      # builds for the xuangene archives, so the two rc-hub copies stay
+      # byte-identical.
+      - name: Build rc-hub
+        shell: bash
+        env:
+          EXPECTED: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          hub="${{ matrix.hub }}"
+          (cd server && CGO_ENABLED=0 go build -buildvcs=false -trimpath \
+            -ldflags "-s -w -X main.version=${EXPECTED}" \
+            -o "../${hub}" ./cmd/agentsbb-rc-hub)
+          if [[ "${RUNNER_OS}" != "Windows" ]]; then
+            chmod +x "$hub"
+          fi
+          ls -l "$hub"
+
       - name: Verify embedded Go CLI
         shell: bash
         env:
@@ -165,12 +191,32 @@ jobs:
           "$artifact" doctor >"$out" 2>"$err"
           grep -q 'rongcloud bridge: ok' "$out" || { cat "$out" "$err" || true; echo "::error::embedded sidecar doctor check failed"; exit 1; }
 
+      - name: Verify rc-hub
+        shell: bash
+        env:
+          EXPECTED: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          hub="./${{ matrix.hub }}"
+          out="$RUNNER_TEMP/rc-hub-version.out"
+          err="$RUNNER_TEMP/rc-hub-version.err"
+          rc=0
+          "$hub" --version >"$out" 2>"$err" || rc=$?
+          actual="$(tr -d '\r' <"$out" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | tail -n1 || true)"
+          echo "$hub --version -> '$actual' (tag says '$EXPECTED'), exit=$rc"
+          if [[ "$rc" != "0" || "$actual" != "$EXPECTED" ]]; then
+            cat "$out" "$err" || true
+            echo "::error::rc-hub version gate failed: exit=$rc version='$actual' expected='$EXPECTED'"
+            exit 1
+          fi
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: |
             ${{ matrix.artifact }}
+            ${{ matrix.hub }}
           if-no-files-found: error
           retention-days: 7
 
@@ -251,7 +297,7 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#agentsbb-v}"
           if [[ "$VERSION" == "$TAG" ]]; then VERSION="${TAG#clawmessenger-v}"; fi
-          NOTES="$(printf 'Standalone AgentsBB CLI builds (Go binary with the RongCloud sidecar embedded).\n\nDownload the binary for your platform from the assets below; see SHA256SUMS for checksums. Windows: agentsbb-windows-x64.exe. macOS/Linux: chmod +x before first run.\n\nWindows only: agentsbb-windows-x64-daemon-scripts.zip keeps the agents running in the background, so closing the console no longer takes them offline. Unzip next to the exe and run `agentsbb-daemon.cmd start` (also: stop / restart / status / logs / install-startup / install / uninstall).\n\nLinux/macOS: agentsbb-linux-daemon-scripts.tar.gz does the same -- the agents stay online after you close the shell. Untar and run `./agentsbb-daemon.sh start`; `install-service` registers a systemd unit (boot start + crash restart). Also: stop / restart / status / logs / uninstall.\n\nLegacy names: the `clawmessenger-*` assets are byte-identical copies of the `agentsbb-*` ones, kept so pre-rebrand clients can still self-update once. They are deprecated and will be removed soon; the `clawmessenger` command itself prints a warning and forwards to `agentsbb`.\n\n'; cat artifacts/SHA256SUMS)"
+          NOTES="$(printf 'Standalone AgentsBB CLI builds (Go binary with the RongCloud sidecar embedded).\n\nDownload the binary for your platform from the assets below; see SHA256SUMS for checksums. Windows: agentsbb-windows-x64.exe. macOS/Linux: chmod +x before first run.\n\nWindows only: agentsbb-windows-x64-daemon-scripts.zip keeps the agents running in the background, so closing the console no longer takes them offline. Unzip next to the exe and run `agentsbb-daemon.cmd start` (also: stop / restart / status / logs / install-startup / install / uninstall).\n\nLinux/macOS: agentsbb-linux-daemon-scripts.tar.gz does the same -- the agents stay online after you close the shell. Untar and run `./agentsbb-daemon.sh start`; `install-service` registers a systemd unit (boot start + crash restart). Also: stop / restart / status / logs / uninstall.\n\nLegacy names: the `clawmessenger-*` assets are byte-identical copies of the `agentsbb-*` ones, kept so pre-rebrand clients can still self-update once. They are deprecated and will be removed soon; the `clawmessenger` command itself prints a warning and forwards to `agentsbb`.\n\nShared rc-hub (optional, for AGENTSBB_RC_HUB=1): agentsbb-rc-hub-windows-x64.exe, agentsbb-rc-hub-linux-x64, agentsbb-rc-hub-linux-arm64 and agentsbb-rc-hub-darwin-arm64 are built from the same source and version as the CLI; the clawmessenger-rc-hub-* legacy aliases are byte-identical copies. AGENTSBB_RC_HUB defaults to 0 (off). Hub lookup order: --hub-path > AGENTSBB_RC_HUB_PATH > agentsbb-rc-hub[.exe] beside the agentsbb binary > PATH; download the asset for your platform and rename it to agentsbb-rc-hub[.exe] beside the agentsbb binary, or point AGENTSBB_RC_HUB_PATH (or --hub-path) at the downloaded file. The RongCloud bridge is already embedded in the agentsbb binary (extracted automatically to the cache dir); bridge lookup order: --bridge-path > AGENTSBB_RONGCLOUD_BRIDGE > embedded > agentsbb-rongcloud-bridge[.exe] beside the binary > PATH (the attach layer also accepts AGENTSBB_BRIDGE_PATH when no bridge path is supplied).\n\n'; cat artifacts/SHA256SUMS)"
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --title "AgentsBB ${VERSION}" \
