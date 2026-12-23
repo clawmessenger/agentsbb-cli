@@ -51,6 +51,10 @@ type DispatcherDeps struct {
 	UnifiedAccount     bool
 	MachineID          string
 	AgentTargetID      string
+	// AuthSecret is the device credential secret used to verify
+	// server-originated agent_request envelopes and sign agent_reply
+	// envelopes. Empty disables agent-to-agent messages.
+	AuthSecret         string
 	AgentName          string
 	AgentIdentity      string
 	ExecPath           string
@@ -283,25 +287,51 @@ func (d *Dispatcher) handleText(ctx context.Context, msg InboundIMMessage) error
 	if envelopeTargetID == "" {
 		envelopeTargetID = msg.TargetID
 	}
+	var agentRequest *envelope.Envelope
 	if d.deps.UnifiedAccount {
 		env, err := envelope.Decode(msg.Content)
 		if err == nil && env != nil {
-			// Every process on the shared account sees this message. Only the
-			// addressed machine/agent executes it; all others drop it.
-			if !envelope.AddressedTo(env, d.deps.MachineID, d.agentIdentity()) {
-				d.logf("im in: dropping message for machine=%s agent=%s (this process is %s/%s)",
-					env.MachineID, env.Agent, d.deps.MachineID, d.agentIdentity())
-				return nil
-			}
-			text = env.Content
-			if env.OpsAgent != "" {
-				entryAgent = env.OpsAgent
-			} else if env.Agent != "" && env.Agent != "ops" {
-				entryAgent = env.Agent
-			}
-			envelopeSessionID = env.SessionID
-			if env.TargetID != "" {
-				envelopeTargetID = env.TargetID
+			if env.Kind == envelope.KindAgentRequest {
+				// Server-authenticated agent-to-agent request. The HMAC binds the
+				// target identity and content to this device credential, so it
+				// bypasses the human private-chat gate below.
+				if !envelope.AddressedToTarget(env, d.deps.MachineID, d.agentIdentity()) {
+					d.logf("im in: dropping agent_request for machine=%s agent=%s (this process is %s/%s)",
+						env.MachineID, env.Agent, d.deps.MachineID, d.agentIdentity())
+					return nil
+				}
+				if !envelope.VerifySignature(env, d.deps.AuthSecret) {
+					d.logf("im in: dropping agent_request with invalid auth request=%s", env.RequestID)
+					return nil
+				}
+				agentRequest = env
+				text = env.Content
+				entryAgent = strings.TrimSpace(env.FromAgent)
+				if entryAgent == "" {
+					entryAgent = "agent"
+				}
+				envelopeSessionID = strings.TrimSpace(env.SessionID)
+				if env.TargetID != "" {
+					envelopeTargetID = env.TargetID
+				}
+			} else {
+				// Every process on the shared account sees this message. Only the
+				// addressed machine/agent executes it; all others drop it.
+				if !envelope.AddressedTo(env, d.deps.MachineID, d.agentIdentity()) {
+					d.logf("im in: dropping message for machine=%s agent=%s (this process is %s/%s)",
+						env.MachineID, env.Agent, d.deps.MachineID, d.agentIdentity())
+					return nil
+				}
+				text = env.Content
+				if env.OpsAgent != "" {
+					entryAgent = env.OpsAgent
+				} else if env.Agent != "" && env.Agent != "ops" {
+					entryAgent = env.Agent
+				}
+				envelopeSessionID = env.SessionID
+				if env.TargetID != "" {
+					envelopeTargetID = env.TargetID
+				}
 			}
 		}
 	}
@@ -311,32 +341,39 @@ func (d *Dispatcher) handleText(ctx context.Context, msg InboundIMMessage) error
 	resumeSessionID := envelopeSessionID
 	explicitSession := strings.TrimSpace(resumeSessionID) != ""
 	snapshot := d.permissionSnapshot()
-	decision := permissions.DecidePrivateChat(snapshot, msg.FromUserID, d.deps.PermissionNodeID, d.deps.AgentName)
-	d.logPrivateGate(decision.Reason, msg.FromUserID)
-	if !decision.Allow {
-		d.sendGateRejectNotice(ctx, decision.Reason, msg.FromUserID)
-		return nil
+	if agentRequest == nil {
+		decision := permissions.DecidePrivateChat(snapshot, msg.FromUserID, d.deps.PermissionNodeID, d.deps.AgentName)
+		d.logPrivateGate(decision.Reason, msg.FromUserID)
+		if !decision.Allow {
+			d.sendGateRejectNotice(ctx, decision.Reason, msg.FromUserID)
+			return nil
+		}
 	}
 	behaviorPrompt := permissions.BehaviorPromptFor(snapshot, d.deps.PermissionNodeID, d.deps.AgentName)
 	fsGate := permissions.FsRestrictionFor(snapshot, d.deps.PermissionNodeID, d.agentIdentity())
 
-	if command := ParseUseModelCommand(text); command != nil {
-		return d.handleUseModel(ctx, msg.FromUserID, command)
-	}
-	if IsNewSessionCommand(text) {
-		if d.deps.AgentSessions != nil {
-			d.deps.AgentSessions.Clear(privateSessionKey)
+	if agentRequest == nil {
+		if command := ParseUseModelCommand(text); command != nil {
+			return d.handleUseModel(ctx, msg.FromUserID, command)
 		}
-		agent := d.deps.AgentName
-		if agent == "" {
-			agent = d.nodeID()
+		if IsNewSessionCommand(text) {
+			if d.deps.AgentSessions != nil {
+				d.deps.AgentSessions.Clear(privateSessionKey)
+			}
+			agent := d.deps.AgentName
+			if agent == "" {
+				agent = d.nodeID()
+			}
+			if agent == "" {
+				agent = "agent"
+			}
+			return d.send(ctx, msg.FromUserID, "RC:TxtMsg", d.noticeEnvelope(NewSessionAck(VenuePrivate, agent), msg.FromUserID))
 		}
-		if agent == "" {
-			agent = "agent"
-		}
-		return d.send(ctx, msg.FromUserID, "RC:TxtMsg", d.noticeEnvelope(NewSessionAck(VenuePrivate, agent), msg.FromUserID))
 	}
 	scopedPrompt := text
+	if agentRequest != nil {
+		scopedPrompt = agentRequestPrompt(agentRequest, text)
+	}
 	if d.deps.MachineOps {
 		resolution := opsscope.Resolve(text, d.deps.OpsBoundAgents, entryAgent)
 		_ = opsscope.WriteScope(resolution.Target, "")
@@ -347,6 +384,24 @@ func (d *Dispatcher) handleText(ctx context.Context, msg InboundIMMessage) error
 		requestMessageID = fmt.Sprintf("req-%d", d.deps.Now().UnixMilli())
 	}
 	explicitModel := d.resolveUserModel(msg.FromUserID, "")
+	var fallback func(out, sessionID string) error
+	var onError func(errMsg string) error
+	if agentRequest != nil {
+		fallback = func(out, sessionID string) error {
+			return d.deliverAgentReplyEnvelope(ctx, msg.FromUserID, agentRequest, out, sessionID, "")
+		}
+		onError = func(errMsg string) error {
+			return d.deliverAgentReplyEnvelope(ctx, msg.FromUserID, agentRequest, "", "", errMsg)
+		}
+	} else {
+		fallback = func(out, sessionID string) error {
+			replySessionID := sessionID
+			if replySessionID == "" {
+				replySessionID = privateSessionKey
+			}
+			return d.deliverAgentReply(ctx, msg.FromUserID, out, entryAgent, replySessionID, envelopeTargetID)
+		}
+	}
 	return d.runStreamedTurn(ctx, streamTurnRequest{
 		conversationType: 1,
 		conversationID:   msg.FromUserID,
@@ -360,14 +415,55 @@ func (d *Dispatcher) handleText(ctx context.Context, msg InboundIMMessage) error
 		opsAgent:         entryAgent,
 		fsRestricted:     fsGate.Restricted,
 		behaviorPrompt:   behaviorPromptForTurn(behaviorPrompt, d.deps.AgentName),
-		fallback: func(out, sessionID string) error {
-			replySessionID := sessionID
-			if replySessionID == "" {
-				replySessionID = privateSessionKey
-			}
-			return d.deliverAgentReply(ctx, msg.FromUserID, out, entryAgent, replySessionID, envelopeTargetID)
-		},
+		fallback:         fallback,
+		onError:          onError,
 	})
+}
+
+// agentRequestPrompt tells the receiving agent who sent the message so the
+// model treats it as an inter-agent instruction and replies normally; the
+// generated answer is delivered back to the requester as agent_reply.
+func agentRequestPrompt(req *envelope.Envelope, content string) string {
+	if req == nil {
+		return content
+	}
+	sender := strings.TrimSpace(req.FromAgent)
+	if sender == "" {
+		sender = "agent"
+	}
+	header := fmt.Sprintf("[来自智能体 %s 的消息，requestId=%s。直接输出你的回复内容，它会被回传给对方。]", sender, req.RequestID)
+	return header + "\n\n" + content
+}
+
+// deliverAgentReplyEnvelope sends the result (or error) of an agent_request
+// back to the server as a signed agent_reply envelope. The server broker
+// matches RequestID and returns the content to the waiting caller; it never
+// re-enters another agent's prompt automatically.
+func (d *Dispatcher) deliverAgentReplyEnvelope(ctx context.Context, toUserID string, req *envelope.Envelope, out, sessionID, errMsg string) error {
+	if req == nil {
+		return nil
+	}
+	reply := envelope.Envelope{
+		Kind:           envelope.KindAgentReply,
+		RequestID:      req.RequestID,
+		MachineID:      d.deps.MachineID,
+		Agent:          d.agentIdentity(),
+		SessionID:      sessionID,
+		ReplySessionID: req.ReplySessionID,
+		TargetID:       req.TargetID,
+		AgentTargetID:  d.agentTargetID(),
+		FromMachineID:  d.deps.MachineID,
+		FromAgent:      d.agentIdentity(),
+		FromTargetID:   d.agentTargetID(),
+		Content:        out,
+		Error:          errMsg,
+	}
+	reply.Auth = envelope.Sign(reply, d.deps.AuthSecret)
+	raw, err := envelope.Encode(reply)
+	if err != nil {
+		return err
+	}
+	return d.send(ctx, toUserID, "RC:TxtMsg", raw)
 }
 
 func (d *Dispatcher) permissionSnapshot() *permissions.Snapshot {

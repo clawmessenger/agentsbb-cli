@@ -223,6 +223,7 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 		SelfUserID: selfUserID, NodeID: selfUserID,
 		UnifiedAccount: creds.UnifiedAccount, MachineID: creds.MachineID,
 		AgentTargetID: creds.AgentTargetID,
+		AuthSecret: creds.DeviceSecret,
 		AgentName:     execAgentName, AgentIdentity: identity,
 		ExecPath: execPath, Cwd: effectiveCwd, RunModel: model,
 		ReviseSourceDir: effectiveCwd,

@@ -685,6 +685,7 @@ func main() {
 	runCmd.Flags().String("ops-suffix", "", "ops agent only: per-agent workdir suffix")
 	runCmd.Flags().String("ops-agents", "", "ops agent only: comma-separated bound agent names")
 	root.AddCommand(runCmd)
+	root.AddCommand(newMessageCommand())
 	root.AddCommand(newUpdateCommand())
 	root.AddCommand(newRelaunchCommand())
 

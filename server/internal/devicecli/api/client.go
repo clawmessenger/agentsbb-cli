@@ -681,3 +681,84 @@ func (c *Client) UploadNodeFile(ctx context.Context, nodeID, credentialID, secre
 	}
 	return result, nil
 }
+
+// AgentMessageSendParams is the request body for POST /api/claw/agent-messages.
+// The server authenticates the source agent via the device credential fields
+// (nodeId/credentialId/secret) and resolves the target from To (a node_id or
+// virtual agent rc id).
+type AgentMessageSendParams struct {
+	NodeID         string
+	CredentialID   string
+	Secret         string
+	To             string
+	SessionID      string
+	ReplySessionID string
+	Content        string
+	TimeoutSeconds int
+}
+
+type AgentMessageSendResult struct {
+	RequestID string
+	Status    string
+}
+
+// AgentMessageStatus is one poll of a pending request. Status is one of
+// pending, completed, failed, timeout or cancelled.
+type AgentMessageStatus struct {
+	RequestID          string
+	Status             string
+	Reply              string
+	SessionID          string
+	ReplySessionID     string
+	ResponderSessionID string
+	Error              string
+}
+
+// SendAgentMessage starts an authenticated agent-to-agent message.
+func (c *Client) SendAgentMessage(ctx context.Context, p AgentMessageSendParams) (AgentMessageSendResult, error) {
+	payload := map[string]interface{}{
+		"nodeId": p.NodeID, "credentialId": p.CredentialID, "secret": p.Secret,
+		"to": p.To, "sessionId": p.SessionID, "replySessionId": p.ReplySessionID,
+		"content": p.Content, "timeoutSeconds": p.TimeoutSeconds,
+	}
+	out, err := c.do(ctx, http.MethodPost, "/api/claw/agent-messages", payload)
+	if err != nil {
+		return AgentMessageSendResult{}, err
+	}
+	m := pickMap(out)
+	result := AgentMessageSendResult{
+		RequestID: stringField(m, "requestId"),
+		Status:    stringField(m, "status"),
+	}
+	if result.RequestID == "" {
+		return AgentMessageSendResult{}, fmt.Errorf("POST /api/claw/agent-messages: unexpected response shape")
+	}
+	if result.Status == "" {
+		result.Status = "pending"
+	}
+	return result, nil
+}
+
+// GetAgentMessage polls POST /api/claw/agent-messages/status for one request.
+func (c *Client) GetAgentMessage(ctx context.Context, nodeID, credentialID, secret, requestID string) (AgentMessageStatus, error) {
+	out, err := c.do(ctx, http.MethodPost, "/api/claw/agent-messages/status", map[string]interface{}{
+		"nodeId": nodeID, "credentialId": credentialID, "secret": secret, "requestId": requestID,
+	})
+	if err != nil {
+		return AgentMessageStatus{}, err
+	}
+	m := pickMap(out)
+	status := AgentMessageStatus{
+		RequestID:          stringField(m, "requestId"),
+		Status:             stringField(m, "status"),
+		Reply:              stringField(m, "reply"),
+		SessionID:          stringField(m, "sessionId"),
+		ReplySessionID:     stringField(m, "replySessionId"),
+		ResponderSessionID: stringField(m, "responderSessionId"),
+		Error:              stringField(m, "error"),
+	}
+	if status.RequestID == "" {
+		return AgentMessageStatus{}, fmt.Errorf("POST /api/claw/agent-messages/status: unexpected response shape")
+	}
+	return status, nil
+}

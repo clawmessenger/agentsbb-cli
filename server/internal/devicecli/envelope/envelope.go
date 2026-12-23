@@ -24,13 +24,18 @@ package envelope
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 )
 
 const (
-	KindUser  = "user"
-	KindAgent = "agent"
+	KindUser         = "user"
+	KindAgent        = "agent"
+	KindAgentRequest = "agent_request"
+	KindAgentReply   = "agent_reply"
 )
 
 // Envelope is the wire shape of an AgentsBB IM text message body.
@@ -46,6 +51,18 @@ type Envelope struct {
 	// to put an inbound message back into the right virtual conversation.
 	AgentTargetID string `json:"agentTargetId,omitempty"`
 	Content       string `json:"content"`
+	// Agent-to-agent routing (see runtime.dispatcher deliverAgentReplyEnvelope).
+	RequestID      string `json:"requestId,omitempty"`
+	ReplySessionID string `json:"replySessionId,omitempty"`
+	FromMachineID  string `json:"fromMachineId,omitempty"`
+	FromAgent      string `json:"fromAgent,omitempty"`
+	FromTargetID   string `json:"fromTargetId,omitempty"`
+	// Auth is an HMAC-SHA256 over SigningString() using the target device
+	// credential secret. It authenticates server-originated agent_request
+	// envelopes (which bypass the human private-chat gate) and lets the server
+	// verify agent_reply envelopes sent by devices.
+	Auth  string `json:"auth,omitempty"`
+	Error string `json:"error,omitempty"`
 	// OpsAgent is kept for backwards compatibility with the legacy private
 	// ops flow. New callers should use Agent + Kind instead.
 	OpsAgent string `json:"opsAgent,omitempty"`
@@ -101,7 +118,7 @@ func Decode(raw string) (*Envelope, error) {
 		// Legacy clients sometimes send bare, non-JSON text.
 		return &Envelope{Kind: KindUser, Content: raw}, nil
 	}
-	if e.Content == "" {
+	if e.Content == "" && e.Error == "" {
 		return nil, nil
 	}
 	if e.Kind == "" {
@@ -124,9 +141,52 @@ func AddressedTo(e *Envelope, machineID, agent string) bool {
 	return strings.EqualFold(e.MachineID, machineID) && strings.EqualFold(e.Agent, agent)
 }
 
+// AddressedToTarget reports whether the envelope is addressed to the given
+// machine/agent identity. Unlike AddressedTo it also covers server-originated
+// agent_request instructions, which must carry the same recipient routing
+// fields as human user messages.
+func AddressedToTarget(e *Envelope, machineID, agent string) bool {
+	if e == nil || (e.Kind != KindUser && e.Kind != KindAgentRequest) {
+		return false
+	}
+	if e.MachineID == "" || e.Agent == "" {
+		return false
+	}
+	return strings.EqualFold(e.MachineID, machineID) && strings.EqualFold(e.Agent, agent)
+}
+
+// SigningString is the canonical byte string covered by Envelope.Auth. Keep
+// it byte-for-byte in sync with server/internal/integrations/rongcloud
+// (AgentMessageSigningString). Unknown fields are not covered by design:
+// every security-relevant field is listed explicitly here.
+func SigningString(e Envelope) string {
+	return strings.Join([]string{
+		e.Kind, e.RequestID, e.MachineID, e.Agent, e.SessionID, e.ReplySessionID,
+		e.FromMachineID, e.FromAgent, e.FromTargetID, e.TargetID, e.AgentTargetID,
+		e.Content, e.Error,
+	}, "\n")
+}
+
+// Sign computes the HMAC-SHA256 signature (lower-case hex) for e excluding
+// the Auth field itself.
+func Sign(e Envelope, secret string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(SigningString(e)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifySignature reports whether e.Auth is a valid MAC for e under secret.
+func VerifySignature(e *Envelope, secret string) bool {
+	if e == nil || strings.TrimSpace(e.Auth) == "" || strings.TrimSpace(secret) == "" {
+		return false
+	}
+	expected := Sign(*e, secret)
+	return hmac.Equal([]byte(expected), []byte(strings.ToLower(strings.TrimSpace(e.Auth))))
+}
+
 // IsAgentReply reports whether the envelope is a reply from an agent. Such
 // messages are echoed back to the shared account and must be ignored by all
 // agents (they replaced the old self-message loop guard).
 func IsAgentReply(e *Envelope) bool {
-	return e != nil && e.Kind == KindAgent
+	return e != nil && (e.Kind == KindAgent || e.Kind == KindAgentReply)
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/agentrun"
 	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/envelope"
+	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/permissions"
 )
 
 func newUnifiedHarness(t *testing.T) *dispatcherHarness {
@@ -194,5 +195,116 @@ func TestUnifiedAccountExplicitSessionMismatchFails(t *testing.T) {
 	}
 	if items := h.sent(); len(items) != 0 {
 		t.Fatalf("fallback reply should not be sent on mismatch: %+v", items)
+	}
+}
+
+func signedAgentRequest(t *testing.T, machineID, agent, fromMachine, fromAgent, sessionID, replySessionID, content, secret string) InboundIMMessage {
+	t.Helper()
+	req := envelope.Envelope{
+		Kind: envelope.KindAgentRequest, RequestID: "req-agent-1", MachineID: machineID, Agent: agent,
+		SessionID: sessionID, ReplySessionID: replySessionID,
+		FromMachineID: fromMachine, FromAgent: fromAgent, FromTargetID: "opencode_3300776275",
+		TargetID: "shared-user", Content: content,
+	}
+	req.Auth = envelope.Sign(req, secret)
+	raw, err := envelope.Encode(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return InboundIMMessage{
+		ObjectName: "RC:TxtMsg", FromUserID: "system-node", TargetID: "shared-user",
+		ConversationType: 1, Content: raw, MessageUID: "uid-agent-req",
+	}
+}
+
+func TestUnifiedAccountAgentRequestExecutesAndRepliesWithSignedEnvelope(t *testing.T) {
+	h := newUnifiedHarness(t)
+	const secret = "target-device-secret"
+	closed := false
+	deps := h.dispatch.deps
+	deps.AuthSecret = secret
+	deps.PermissionSnapshot = func() *permissions.Snapshot {
+		return &permissions.Snapshot{
+			OwnerUserID: "owner-2",
+			Agents: []permissions.AgentPermissionEntry{{
+				Agent: "codex", NodeID: "node-2", AllowPrivate: &closed,
+			}},
+		}
+	}
+	h.dispatch = NewDispatcher(deps)
+	var seenResume string
+	h.runner.fn = func(_ context.Context, opts agentrun.TurnOptions) (string, error) {
+		seenResume = opts.ResumeSessionID
+		if opts.OnSessionID != nil {
+			opts.OnSessionID("codex-session-1")
+		}
+		return "pong from codex", nil
+	}
+	msg := signedAgentRequest(t, "machine-1", "codex", "machine-2", "opencode", "codex-session-1", "opencode-session-9", "ping", secret)
+	if err := h.dispatch.Handle(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	if h.runner.callCount() != 1 {
+		t.Fatalf("runner calls = %d, want 1 (agent_request must bypass allowPrivate=false gate)", h.runner.callCount())
+	}
+	if seenResume != "codex-session-1" {
+		t.Fatalf("resume session = %q, want codex-session-1", seenResume)
+	}
+	item := h.lastSent(t)
+	if item.To != "system-node" || item.ObjectName != "RC:TxtMsg" {
+		t.Fatalf("reply transport = %+v, want RC:TxtMsg to system-node", item)
+	}
+	reply, err := envelope.Decode(item.Content)
+	if err != nil || reply == nil {
+		t.Fatalf("decode reply: %v, %v", reply, err)
+	}
+	if reply.Kind != envelope.KindAgentReply || reply.RequestID != "req-agent-1" || reply.SessionID != "codex-session-1" || reply.ReplySessionID != "opencode-session-9" {
+		t.Fatalf("reply envelope = %+v", reply)
+	}
+	if reply.Content != "pong from codex" || reply.Error != "" {
+		t.Fatalf("reply content/error = %q/%q", reply.Content, reply.Error)
+	}
+	if !envelope.VerifySignature(reply, secret) {
+		t.Fatal("agent_reply signature does not verify with the target device secret")
+	}
+}
+
+func TestUnifiedAccountAgentRequestRejectsBadSignature(t *testing.T) {
+	h := newUnifiedHarness(t)
+	deps := h.dispatch.deps
+	deps.AuthSecret = "expected-secret"
+	h.dispatch = NewDispatcher(deps)
+	msg := signedAgentRequest(t, "machine-1", "codex", "machine-2", "opencode", "", "", "ping", "wrong-secret")
+	if err := h.dispatch.Handle(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	if h.runner.callCount() != 0 || len(h.sent()) != 0 {
+		t.Fatalf("bad signature must be dropped silently: calls=%d sent=%d", h.runner.callCount(), len(h.sent()))
+	}
+}
+
+func TestUnifiedAccountAgentRequestFailureRepliesError(t *testing.T) {
+	h := newUnifiedHarness(t)
+	const secret = "target-device-secret"
+	deps := h.dispatch.deps
+	deps.AuthSecret = secret
+	h.dispatch = NewDispatcher(deps)
+	h.runner.fn = func(_ context.Context, _ agentrun.TurnOptions) (string, error) {
+		return "", errors.New("session missing-1 not found")
+	}
+	msg := signedAgentRequest(t, "machine-1", "codex", "machine-2", "opencode", "missing-1", "opencode-session-9", "ping", secret)
+	if err := h.dispatch.Handle(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	item := h.lastSent(t)
+	reply, err := envelope.Decode(item.Content)
+	if err != nil || reply == nil {
+		t.Fatalf("decode reply: %v, %v", reply, err)
+	}
+	if reply.Kind != envelope.KindAgentReply || reply.Error == "" || reply.ReplySessionID != "opencode-session-9" {
+		t.Fatalf("failure reply envelope = %+v", reply)
+	}
+	if !envelope.VerifySignature(reply, secret) {
+		t.Fatal("failure reply signature does not verify")
 	}
 }

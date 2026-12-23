@@ -128,8 +128,9 @@ func (l *Loop) HandleMessage(ctx context.Context, msg InboundIMMessage) {
 				l.logf("im in: dropping agent reply (unified loop guard) agent=%s", env.Agent)
 				return
 			}
-			if env.Kind == envelope.KindUser && (env.MachineID != "" || env.Agent != "") &&
-				!envelope.AddressedTo(env, l.opts.MachineID, l.opts.AgentName) {
+			if (env.Kind == envelope.KindUser || env.Kind == envelope.KindAgentRequest) &&
+				(env.MachineID != "" || env.Agent != "") &&
+				!envelope.AddressedToTarget(env, l.opts.MachineID, l.opts.AgentName) {
 				l.logf("im in: dropping message addressed to machine=%s agent=%s", env.MachineID, env.Agent)
 				return
 			}

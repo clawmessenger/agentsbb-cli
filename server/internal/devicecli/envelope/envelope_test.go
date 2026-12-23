@@ -70,3 +70,62 @@ func TestDecodeBareText(t *testing.T) {
 		t.Fatalf("bare text decode = %+v, %v", e, err)
 	}
 }
+
+func TestAgentRequestAuthAndTargeting(t *testing.T) {
+	req := Envelope{
+		Kind: KindAgentRequest, MachineID: "machine-2", Agent: "codex",
+		SessionID: "codex-sess", ReplySessionID: "opencode-sess",
+		FromMachineID: "machine-1", FromAgent: "opencode", FromTargetID: "opencode_330",
+		Content: "ping",
+	}
+	if AddressedTo(&req, "machine-2", "codex") {
+		t.Fatal("AddressedTo must stay user-kind only")
+	}
+	if !AddressedToTarget(&req, "machine-2", "codex") {
+		t.Fatal("agent_request addressed to machine/agent was rejected")
+	}
+	if AddressedToTarget(&req, "machine-1", "opencode") {
+		t.Fatal("agent_request matched the sender instead of the recipient")
+	}
+	req.Auth = Sign(req, "device-secret")
+	if !VerifySignature(&req, "device-secret") {
+		t.Fatal("valid agent_request signature rejected")
+	}
+	if VerifySignature(&req, "other-secret") {
+		t.Fatal("signature accepted under the wrong secret")
+	}
+	req.Content = "tampered"
+	if VerifySignature(&req, "device-secret") {
+		t.Fatal("tampered agent_request passed signature verification")
+	}
+	if !IsAgentReply(&Envelope{Kind: KindAgentReply}) || !IsAgentReply(&Envelope{Kind: KindAgent}) {
+		t.Fatal("agent reply kinds must be loop-guarded")
+	}
+	if IsAgentReply(&Envelope{Kind: KindAgentRequest}) {
+		t.Fatal("agent_request must not be treated as an echo reply")
+	}
+}
+
+func TestDecodeAcceptsErrorOnlyAgentReply(t *testing.T) {
+	raw, err := Encode(Envelope{Kind: KindAgentReply, RequestID: "r1", Error: "session missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil || decoded == nil || decoded.Error != "session missing" {
+		t.Fatalf("Decode(%s) = %+v, %v", raw, decoded, err)
+	}
+}
+
+func TestAgentMessageSignatureVectorSharedWithServer(t *testing.T) {
+	e := Envelope{
+		Kind: KindAgentRequest, RequestID: "amt_1", MachineID: "machine-2", Agent: "codex",
+		SessionID: "codex-sess", ReplySessionID: "opencode-sess",
+		FromMachineID: "machine-1", FromAgent: "opencode", FromTargetID: "opencode_3300776275",
+		TargetID: "user-xiao", AgentTargetID: "codex_3300776275", Content: "hello codex",
+	}
+	const want = "a744dae6fddf54bfac71093ebbaae0ddf8acdbea315a7a190fa522a41a8e23fa"
+	if got := Sign(e, "secret-1"); got != want {
+		t.Fatalf("signature = %s, want %s (must match server AgentMessageSigningString)", got, want)
+	}
+}
