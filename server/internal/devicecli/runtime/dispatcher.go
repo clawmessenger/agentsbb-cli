@@ -48,9 +48,9 @@ type DispatcherDeps struct {
 	// body is an envelope and routing is by MachineID+Agent instead of by
 	// RongCloud user id. Off by default so standalone/legacy callers keep the
 	// old per-account behavior.
-	UnifiedAccount     bool
-	MachineID          string
-	AgentTargetID      string
+	UnifiedAccount bool
+	MachineID      string
+	AgentTargetID  string
 	// AuthSecret is the device credential secret used to verify
 	// server-originated agent_request envelopes and sign agent_reply
 	// envelopes. Empty disables agent-to-agent messages.
@@ -374,7 +374,9 @@ func (d *Dispatcher) handleText(ctx context.Context, msg InboundIMMessage) error
 	if agentRequest != nil {
 		scopedPrompt = agentRequestPrompt(agentRequest, text)
 	}
-	if d.deps.MachineOps {
+	// Ops scope headers belong to admin ops conversations, not inter-agent
+	// requests addressed to the ops process through the generic path.
+	if d.deps.MachineOps && agentRequest == nil {
 		resolution := opsscope.Resolve(text, d.deps.OpsBoundAgents, entryAgent)
 		_ = opsscope.WriteScope(resolution.Target, "")
 		scopedPrompt = opsscope.WithHeader(text, opsscope.Header(resolution, d.deps.OpsBoundAgents))
@@ -1354,18 +1356,18 @@ type streamTurnRequest struct {
 	resumeSessionID  string
 	// explicitSession is true when resumeSessionID came from the caller's
 	// message envelope: it must be honoured, never replaced by a fresh session.
-	explicitSession  bool
+	explicitSession bool
 	// sessionID is the actual agent session id for this turn (resumed or newly
 	// created). It is carried on every frame/reply so clients can pin it.
-	sessionID        string
-	opsAgent         string
-	heartbeat        bool
-	yourTurnFrom     string
-	fsRestricted     bool
-	terse            bool
-	behaviorPrompt   string
-	fallback         func(out, sessionID string) error
-	onError          func(errMsg string) error
+	sessionID      string
+	opsAgent       string
+	heartbeat      bool
+	yourTurnFrom   string
+	fsRestricted   bool
+	terse          bool
+	behaviorPrompt string
+	fallback       func(out, sessionID string) error
+	onError        func(errMsg string) error
 }
 
 type turnEmitter struct {
@@ -1480,7 +1482,7 @@ func (d *Dispatcher) runOneTurn(ctx context.Context, req streamTurnRequest, prom
 		ExecPath: d.deps.ExecPath, AgentName: d.deps.AgentName, AgentIdentity: d.deps.AgentIdentity,
 		Prompt: prompt, Model: req.model, SessionKey: sessionKey, ResumeSessionID: resumeID,
 		StrictResume: req.explicitSession,
-		Cwd: d.deps.Cwd, FsRestricted: req.fsRestricted, BehaviorPrompt: req.behaviorPrompt,
+		Cwd:          d.deps.Cwd, FsRestricted: req.fsRestricted, BehaviorPrompt: req.behaviorPrompt,
 		Terse: req.terse, OnPermissionRequest: onPermissionRequest,
 	}
 	for _, apply := range opts {

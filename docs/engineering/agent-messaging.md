@@ -52,3 +52,12 @@ The signature canonical string is `kind`, `requestId`, `machineId`, `agent`,
 Requirements: the target agent must be in unified-account mode (the default,
 `CLAW_UNIFIED_ACCOUNT=1`), both devices must have active device credentials,
 and cross-user calls need owner authorization as described in step 2.
+
+Platform coverage: the broker, envelope, dispatcher and CLI command contain no
+per-agent branch or whitelist. All 27 supported platforms (the 25 entries in
+`agents.KnownAgentCLIs` plus the virtual `superwagie` and `ops` runtimes) enter
+the same `Dispatcher` path; `TestEveryAgentPlatformHandlesAgentRequestGenerically`
+exercises all 27 names. `sessionId` is passed through each runtime's existing
+resume mechanism where the platform supports native resumption; platforms
+without native resume still complete request/reply turns with the logical
+session id echoed back.
