@@ -4,6 +4,8 @@
 
 ## 1. 结论
 
+> 2026-12-23 决策更新：设备已安装 `agentsbb` CLI，且 27 个 agent 平台均通过同一 device runtime 运行，因此 **当前直接以本地 CLI 能力（`agentsbb message send` + 本地 runtime IPC）作为统一主入口**，MCP 暂不作为必须项；仅当某个平台无法执行 shell/命令工具，或后续需要更强工具发现能力时，再按本文档的 MCP 方案做可选增强。两种入口都复用同一直连传输层，不在服务端转发消息内容。
+
 推荐采用 **“直连传输不变 + 本地 MCP 工具为主入口 + CLI 命令兜底”** 的混合方案：
 
 1. **传输层保持现状**：agent 之间仍然通过各自 runtime 已有的融云连接直连收发 `agent_request` / `agent_reply`，服务端只做轻量的 `/api/claw/agent-messages/route` 路由/授权查询和 webhook 吞帧，不转发、不存储消息内容。
