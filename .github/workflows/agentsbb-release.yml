@@ -339,6 +339,13 @@ jobs:
           fi
           while read -r hash name; do
             name="${name#\*}"
+            if [[ "$name" == agentsbb-* ]]; then
+              actual="$(sha256sum "$name" | awk '{print $1}')"
+              if [[ "$actual" != "$hash" ]]; then
+                echo "::error::SHA256SUMS hash mismatch: $name"
+                exit 1
+              fi
+            fi
             case "$name" in
               clawmessenger-*)
                 main="agentsbb-${name#clawmessenger-}"
@@ -350,6 +357,14 @@ jobs:
                 ;;
             esac
           done < SHA256SUMS
+          while read -r hash name; do
+            name="${name#\*}"
+            actual="$(sha256sum "$name" | awk '{print $1}')"
+            if [[ "$actual" != "$hash" ]]; then
+              echo "::error::checksums.txt hash mismatch: $name"
+              exit 1
+            fi
+          done < checksums.txt
           jq -e --arg tag "agentsbb-v${VERSION}" '.tag_name == $tag' latest.json >/dev/null
           jq -e --arg ver "${VERSION}" \
             '.version == $ver and (.artifacts | length == 6) and ([.artifacts[] | select(.rc_hub == "available")] | length == 4)' \
@@ -359,6 +374,24 @@ jobs:
             exit 1
           fi
           echo "asset validation ok: 30 assets, SHA256SUMS 20 lines, alias hashes match, xuangene manifest/latest/checksums consistent"
+
+      - name: Preflight release state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          rc=0
+          state="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null)" || rc=$?
+          if [[ "$rc" -eq 0 ]]; then
+            if [[ "$state" == "draft" ]]; then
+              echo "existing draft release $TAG found; deleting before create"
+              gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+            else
+              echo "::error::release $TAG already exists and is published; refusing to rewrite an immutable release"
+              exit 1
+            fi
+          fi
 
       - name: Create release
         env:
