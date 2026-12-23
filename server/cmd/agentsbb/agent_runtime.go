@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -99,6 +100,97 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 		return errors.New("no machine device credential; run agentsbb pair on this device first")
 	}
 
+	bridgePath, _ := cmd.Root().PersistentFlags().GetString("bridge-path")
+	hubPath, _ := cmd.Root().PersistentFlags().GetString("hub-path")
+
+	appCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	serverURL := normalizeServer(creds.ServerURL)
+	api := deviceapi.New(serverURL)
+	logf := func(format string, args ...interface{}) {
+		fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
+	}
+	hubEnabled, hubWarn := rcHubSwitchFromEnv()
+	if hubWarn != "" {
+		logf("rc-hub: %s", hubWarn)
+	}
+	if hubEnabled {
+		persistUnifiedAccount(*creds, logf)
+	}
+	bridge, selfUserID, err := openRuntimeBridge(appCtx, bridgeOpenConfig{
+		creds: *creds, api: api, version: version, bridgePath: bridgePath, hubPath: hubPath,
+		stderr: cmd.ErrOrStderr(), hubEnabled: hubEnabled, logf: logf,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = bridge.Close() }()
+	transport := &bridgeLoopTransport{
+		bridge: bridge, selfUserID: selfUserID, inbound: make(chan devruntime.InboundIMMessage, 128),
+	}
+	go transport.pump()
+	return serveAgentRuntime(agentRuntimeConfig{
+		creds: *creds, agentName: agentName, model: model, opsSuffix: opsSuffix, opsAgents: opsAgents,
+		bridge: bridge, selfUserID: selfUserID, transport: transport,
+		appCtx: appCtx, cancel: stop, stdout: cmd.OutOrStdout(), stderr: cmd.ErrOrStderr(), logf: logf,
+	})
+}
+
+type agentRuntimeConfig struct {
+	creds         state.StoredCredentials
+	agentName     string
+	model         string
+	opsSuffix     string
+	opsAgents     string
+	bridge        loopBridge
+	sendPrivate   func(ctx context.Context, toUserID, objectName, content string) error
+	sendMessageTo func(ctx context.Context, conversationType int, targetID, objectName, content string) error
+	selfUserID    string
+	transport     devruntime.LoopTransport
+	appCtx        context.Context
+	cancel        context.CancelFunc
+	stdout        io.Writer
+	stderr        io.Writer
+	logf          func(format string, args ...interface{})
+	env           []string
+}
+
+func serveAgentRuntime(cfg agentRuntimeConfig) error {
+	creds := cfg.creds
+	agentName := cfg.agentName
+	model := cfg.model
+	opsSuffix := cfg.opsSuffix
+	opsAgents := cfg.opsAgents
+	bridge := cfg.bridge
+	sendPrivate := cfg.sendPrivate
+	if sendPrivate == nil && bridge != nil {
+		sendPrivate = bridge.SendPrivate
+	}
+	sendMessageTo := cfg.sendMessageTo
+	if sendMessageTo == nil && bridge != nil {
+		sendMessageTo = bridge.SendMessageTo
+	}
+	selfUserID := cfg.selfUserID
+	transport := cfg.transport
+	stdout := cfg.stdout
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	stderr := cfg.stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	logf := cfg.logf
+	if logf == nil {
+		logf = func(format string, args ...interface{}) {
+			fmt.Fprintf(stderr, format+"\n", args...)
+		}
+	}
+	if creds.CredentialID == "" || creds.DeviceSecret == "" {
+		return errors.New("no machine device credential; run agentsbb pair on this device first")
+	}
+	api := deviceapi.New(normalizeServer(creds.ServerURL))
+
 	discovered := agents.Discover(nil)
 	execPath := ""
 	execAgentName := agentName
@@ -116,7 +208,7 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 		execAgentName = "opencode"
 		identity = "ops"
 		opencode, err := ensureOpencodeInstalled(func(format string, args ...interface{}) {
-			fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
+			fmt.Fprintf(stderr, format+"\n", args...)
 		})
 		if err != nil {
 			return err
@@ -150,31 +242,6 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 		}
 	}
 
-	bridgePath, _ := cmd.Root().PersistentFlags().GetString("bridge-path")
-	hubPath, _ := cmd.Root().PersistentFlags().GetString("hub-path")
-
-	appCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	serverURL := normalizeServer(creds.ServerURL)
-	api := deviceapi.New(serverURL)
-	logf := func(format string, args ...interface{}) {
-		fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
-	}
-	hubEnabled, hubWarn := rcHubSwitchFromEnv()
-	if hubWarn != "" {
-		logf("rc-hub: %s", hubWarn)
-	}
-	if hubEnabled {
-		persistUnifiedAccount(*creds, logf)
-	}
-	bridge, selfUserID, err := openRuntimeBridge(appCtx, bridgeOpenConfig{
-		creds: *creds, api: api, version: version, bridgePath: bridgePath, hubPath: hubPath,
-		stderr: cmd.ErrOrStderr(), hubEnabled: hubEnabled, logf: logf,
-	})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = bridge.Close() }()
 	effectiveCwd := cwd
 	if configured := permissions.WorkDirFor(permissions.LoadSnapshot(permissions.LoadOptions{}), creds.NodeID, agentName); configured != "" {
 		effectiveCwd = configured
@@ -209,13 +276,9 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 		},
 	})
 
-	transport := &bridgeLoopTransport{
-		bridge: bridge, selfUserID: selfUserID, inbound: make(chan devruntime.InboundIMMessage, 128),
-	}
-	go transport.pump()
 	peerMessenger := devruntime.NewPeerMessenger(devruntime.PeerMessengerDeps{
 		Send: func(ctx context.Context, toUserID, content string) error {
-			return bridge.SendPrivate(ctx, toUserID, "RC:TxtMsg", content)
+			return sendPrivate(ctx, toUserID, "RC:TxtMsg", content)
 		},
 		LookupRoute: func(ctx context.Context, to string) (devruntime.PeerRoute, error) {
 			r, err := api.ResolveAgentMessageRoute(ctx, creds.NodeID, creds.CredentialID, creds.DeviceSecret, to)
@@ -235,10 +298,10 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 	})
 	dispatcher := devruntime.NewDispatcher(devruntime.DispatcherDeps{
 		Send: func(ctx context.Context, toUserID, objectName, content string) error {
-			return bridge.SendPrivate(ctx, toUserID, objectName, content)
+			return sendPrivate(ctx, toUserID, objectName, content)
 		},
 		SendStream: func(ctx context.Context, conversationType int, conversationID, objectName, content string) error {
-			return bridge.SendMessageTo(ctx, conversationType, conversationID, objectName, content)
+			return sendMessageTo(ctx, conversationType, conversationID, objectName, content)
 		},
 		SelfUserID: selfUserID, NodeID: selfUserID,
 		UnifiedAccount: creds.UnifiedAccount, MachineID: creds.MachineID,
@@ -249,6 +312,7 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 		ExecPath: execPath, Cwd: effectiveCwd, RunModel: model,
 		ReviseSourceDir: effectiveCwd,
 		ArtifactDir:     effectiveCwd,
+		Env:             cfg.env,
 		UploadArtifact: func(ctx context.Context, artifact devartifacts.ProducedArtifact) (*devruntime.UploadedArtifact, error) {
 			if creds.NodeID == "" || creds.CredentialID == "" || creds.DeviceSecret == "" {
 				artifactUploadWarned.Do(func() {
@@ -322,7 +386,7 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 	if ipcNodeID == "" {
 		ipcNodeID = selfUserID
 	}
-	if cleanupIPC, err := devruntime.StartPeerIPC(appCtx, state.StateHome(), ipcNodeID, peerMessenger, logf); err != nil {
+	if cleanupIPC, err := devruntime.StartPeerIPC(cfg.appCtx, state.StateHome(), ipcNodeID, peerMessenger, logf); err != nil {
 		logf("agent message ipc disabled: %v", err)
 	} else {
 		defer cleanupIPC()
@@ -335,21 +399,23 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 		defer ticker.Stop()
 		for {
 			select {
-			case <-appCtx.Done():
+			case <-cfg.appCtx.Done():
 				return
 			case <-ticker.C:
-				_ = api.Heartbeat(appCtx, creds.NodeID, creds.CredentialID, creds.DeviceSecret)
+				_ = api.Heartbeat(cfg.appCtx, creds.NodeID, creds.CredentialID, creds.DeviceSecret)
 			}
 		}
 	}()
 
-	fmt.Fprintln(cmd.OutOrStdout(), "agentsbb run: connected and dispatching")
-	runErr := loop.Run(appCtx)
-	unexpectedClose := appCtx.Err() == nil
+	fmt.Fprintln(stdout, "agentsbb run: connected and dispatching")
+	runErr := loop.Run(cfg.appCtx)
+	unexpectedClose := cfg.appCtx.Err() == nil
 	if unexpectedClose && runErr == nil {
 		runErr = errors.New("agentsbb run: RongCloud bridge closed unexpectedly")
 	}
-	stop()
+	if cfg.cancel != nil {
+		cfg.cancel()
+	}
 	if !unexpectedClose {
 		loop.Idle()
 	}

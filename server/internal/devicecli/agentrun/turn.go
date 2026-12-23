@@ -41,13 +41,13 @@ type TurnOptions struct {
 	ResumeSessionID string
 	// StrictResume means ResumeSessionID came from the caller and must be used:
 	// a missing/stale session is an error rather than a fresh session.
-	StrictResume    bool
-	Cwd             string
-	BehaviorPrompt  string
-	FsRestricted    bool
-	Lean            bool
-	Terse           bool
-	Timeout         time.Duration
+	StrictResume   bool
+	Cwd            string
+	BehaviorPrompt string
+	FsRestricted   bool
+	Lean           bool
+	Terse          bool
+	Timeout        time.Duration
 	// Env nil inherits the device environment; non-nil replaces it.
 	Env                 []string
 	MaxOutputBytes      int
@@ -137,7 +137,7 @@ func runAgentTurn(ctx context.Context, opts TurnOptions, headless func(context.C
 			ExecPath: opts.ExecPath, Spec: spec, Prompt: prompt, Model: opts.Model,
 			Cwd: opts.Cwd, Timeout: opts.Timeout, ResumeSessionID: opts.ResumeSessionID,
 			StrictResume: opts.StrictResume,
-			FsRestricted: opts.FsRestricted, OnChunk: opts.OnChunk,
+			FsRestricted: opts.FsRestricted, Env: opts.Env, OnChunk: opts.OnChunk,
 			OnReasoningChunk: opts.OnReasoningChunk, OnActivity: opts.OnActivity,
 			OnSessionID: opts.OnSessionID, OnPermissionRequest: opts.OnPermissionRequest,
 			Logger: func(message string) {

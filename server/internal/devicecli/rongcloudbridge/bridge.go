@@ -91,6 +91,12 @@ type Options struct {
 	SysProcAttr *syscall.SysProcAttr
 	// Env adds extra environment variables (KEY=VALUE) to the child process.
 	Env []string
+	// LosslessMessages blocks the stdout reader when the inbound buffer is
+	// full instead of dropping message events. Use only when the consumer is
+	// guaranteed to drain (the shared in-process agent host fans out via
+	// unbounded per-agent queues); the default keeps the historical
+	// drop-when-full behavior for standalone runtimes.
+	LosslessMessages bool
 }
 
 // Bridge is a running sidecar process.
@@ -111,6 +117,7 @@ type Bridge struct {
 	ready      chan struct{}
 	readyOnce  sync.Once
 	selfUserID string
+	lossless   bool
 }
 
 // Start launches the sidecar and returns a handle ready to issue RPCs.
@@ -144,15 +151,20 @@ func Start(ctx context.Context, opts Options) (*Bridge, error) {
 		cancel()
 		return nil, fmt.Errorf("rongcloudbridge: start %s: %w", bin, err)
 	}
+	messageBuffer := 128
+	if opts.LosslessMessages {
+		messageBuffer = 1024
+	}
 	b := &Bridge{
 		cmd:      cmd,
 		stdin:    stdin,
 		cancel:   cancel,
 		pending:  make(map[string]chan rpcResponse),
 		done:     make(chan struct{}),
-		messages: make(chan Message, 128),
+		messages: make(chan Message, messageBuffer),
 		events:   make(chan Event, 32),
 		ready:    make(chan struct{}),
+		lossless: opts.LosslessMessages,
 	}
 	go b.readStdout(stdout)
 	go b.forwardStderr(stderr, opts.Stderr)
@@ -370,9 +382,16 @@ func (b *Bridge) readStdout(r io.Reader) {
 			if ev.Event == "message" {
 				var msg Message
 				if json.Unmarshal(ev.Data, &msg) == nil {
-					select {
-					case b.messages <- msg:
-					default:
+					if b.lossless {
+						select {
+						case b.messages <- msg:
+						case <-b.done:
+						}
+					} else {
+						select {
+						case b.messages <- msg:
+						default:
+						}
 					}
 				}
 				continue

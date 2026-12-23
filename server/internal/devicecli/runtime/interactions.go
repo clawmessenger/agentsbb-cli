@@ -364,7 +364,7 @@ func (d *Dispatcher) runInteractionContinuation(ctx context.Context, prompt, ses
 		return d.deps.Runner.Run(ctx, agentrun.TurnOptions{
 			ExecPath: d.deps.ExecPath, AgentName: d.deps.AgentName, AgentIdentity: d.deps.AgentIdentity,
 			Prompt: prompt, Model: d.effectiveModel(""), SessionKey: sessionKey, ResumeSessionID: resumeID,
-			Cwd: d.deps.Cwd, FsRestricted: fsGate.Restricted,
+			Cwd: d.deps.Cwd, Env: d.deps.Env, FsRestricted: fsGate.Restricted,
 			OnSessionID: func(id string) {
 				if sessionKey != "" && d.deps.AgentSessions != nil {
 					d.deps.AgentSessions.Set(sessionKey, id)

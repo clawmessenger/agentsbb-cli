@@ -57,11 +57,16 @@ type DispatcherDeps struct {
 	AuthSecret string
 	// PeerMessenger owns pending direct CLI-to-CLI requests and matches
 	// inbound agent_reply envelopes on this runtime's own RongCloud bridge.
-	PeerMessenger      *PeerMessenger
-	AgentName          string
-	AgentIdentity      string
-	ExecPath           string
-	Cwd                string
+	PeerMessenger *PeerMessenger
+	AgentName     string
+	AgentIdentity string
+	ExecPath      string
+	Cwd           string
+	// Env is the per-agent process environment handed to every spawned
+	// provider turn. Nil keeps the device environment (standalone runtime);
+	// the in-process multi-agent host sets it per worker so tool subprocesses
+	// still see that agent's AGENTSBB_AGENT_CREDS / OPS flags.
+	Env                []string
 	ReviseSourceDir    string
 	ArtifactDir        string
 	UploadArtifact     func(ctx context.Context, artifact artifacts.ProducedArtifact) (*UploadedArtifact, error)
@@ -737,7 +742,7 @@ func (d *Dispatcher) handleCardAction(ctx context.Context, msg InboundIMMessage)
 		return d.deps.Runner.Run(ctx, agentrun.TurnOptions{
 			ExecPath: d.deps.ExecPath, AgentName: d.deps.AgentName, AgentIdentity: d.deps.AgentIdentity,
 			Prompt: prompt, Model: model, SessionKey: sessionKey, ResumeSessionID: resumeID,
-			Cwd: d.deps.Cwd, FsRestricted: fsGate.Restricted, BehaviorPrompt: behaviorPrompt,
+			Cwd: d.deps.Cwd, Env: d.deps.Env, FsRestricted: fsGate.Restricted, BehaviorPrompt: behaviorPrompt,
 			OnSessionID: func(id string) {
 				if d.deps.AgentSessions != nil {
 					d.deps.AgentSessions.Set(sessionKey, id)
@@ -944,7 +949,7 @@ func (d *Dispatcher) handleTitleSummarize(ctx context.Context, msg InboundIMMess
 	out, err := d.deps.Runner.Run(ctx, agentrun.TurnOptions{
 		ExecPath: d.deps.ExecPath, AgentName: d.deps.AgentName, AgentIdentity: d.deps.AgentIdentity,
 		Prompt: BuildTitleSummarizePrompt(req), Model: d.effectiveModel(req.Model),
-		Cwd: d.deps.Cwd, FsRestricted: fsGate.Restricted,
+		Cwd: d.deps.Cwd, Env: d.deps.Env, FsRestricted: fsGate.Restricted,
 		Timeout: time.Duration(req.TimeoutMs) * time.Millisecond, Lean: true,
 	})
 	elapsed := d.deps.Now().Sub(start).Milliseconds()
@@ -1017,7 +1022,7 @@ func (d *Dispatcher) handleRoleRecommend(ctx context.Context, msg InboundIMMessa
 	out, err := d.deps.Runner.Run(turnCtx, agentrun.TurnOptions{
 		ExecPath: d.deps.ExecPath, AgentName: d.deps.AgentName, AgentIdentity: d.deps.AgentIdentity,
 		Prompt: BuildRoleRecommendPrompt(req), Model: d.effectiveModel(req.Model),
-		Cwd: d.deps.Cwd, FsRestricted: fsGate.Restricted,
+		Cwd: d.deps.Cwd, Env: d.deps.Env, FsRestricted: fsGate.Restricted,
 		Timeout: time.Duration(req.TimeoutMs) * time.Millisecond, Lean: true,
 	})
 	elapsed := d.deps.Now().Sub(start).Milliseconds()
@@ -1501,7 +1506,7 @@ func (d *Dispatcher) runOneTurn(ctx context.Context, req streamTurnRequest, prom
 		ExecPath: d.deps.ExecPath, AgentName: d.deps.AgentName, AgentIdentity: d.deps.AgentIdentity,
 		Prompt: prompt, Model: req.model, SessionKey: sessionKey, ResumeSessionID: resumeID,
 		StrictResume: req.explicitSession,
-		Cwd:          d.deps.Cwd, FsRestricted: req.fsRestricted, BehaviorPrompt: req.behaviorPrompt,
+		Cwd:          d.deps.Cwd, Env: d.deps.Env, FsRestricted: req.fsRestricted, BehaviorPrompt: req.behaviorPrompt,
 		Terse: req.terse, OnPermissionRequest: onPermissionRequest,
 	}
 	for _, apply := range opts {

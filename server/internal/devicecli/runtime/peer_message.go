@@ -142,6 +142,7 @@ func (m *PeerMessenger) SendAndWait(ctx context.Context, to, sessionID, replySes
 	if err != nil {
 		return PeerReply{}, err
 	}
+	m.deps.Logf("peer message: route resolved target=%s/%s transport=%s", route.MachineID, route.Agent, route.TransportTargetID)
 	requestID := newPeerRequestID()
 	env := envelope.Envelope{
 		Kind: envelope.KindAgentRequest, RequestID: requestID,
@@ -172,11 +173,15 @@ func (m *PeerMessenger) SendAndWait(ctx context.Context, to, sessionID, replySes
 		delete(m.pending, requestID)
 		m.mu.Unlock()
 	}()
+	m.deps.Logf("peer message: sending request=%s", requestID)
 	if err := m.deps.Send(ctx, route.TransportTargetID, raw); err != nil {
+		m.deps.Logf("peer message: send failed request=%s err=%v", requestID, err)
 		return PeerReply{}, err
 	}
+	m.deps.Logf("peer message: sent request=%s, waiting for reply", requestID)
 	select {
 	case <-ctx.Done():
+		m.deps.Logf("peer message: wait timeout request=%s", requestID)
 		return PeerReply{}, ctx.Err()
 	case reply := <-pending.reply:
 		if reply.Err != "" {

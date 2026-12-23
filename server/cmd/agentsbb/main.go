@@ -812,6 +812,19 @@ func runSupervisorCommand(cmd *cobra.Command, model string) error {
 			daemon.ClearState(paths)
 		}
 	}
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	bridgePath, _ := cmd.Root().PersistentFlags().GetString("bridge-path")
+	hubPath, _ := cmd.Root().PersistentFlags().GetString("hub-path")
+	hostCtx, hostCancel := context.WithCancel(ctx)
+	hostLogf := func(format string, args ...interface{}) {
+		fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
+	}
+	spawner := newHybridAgentSpawner(hostCtx, exe, version, bridgePath, hubPath, cmd.ErrOrStderr(), hostLogf)
+	defer func() {
+		spawner.Close()
+		hostCancel()
+	}()
 	sup := supervisor.New(supervisor.Options{
 		NodeID:        creds.NodeID,
 		CredentialID:  creds.CredentialID,
@@ -828,7 +841,7 @@ func runSupervisorCommand(cmd *cobra.Command, model string) error {
 			Logf: func(message string) { fmt.Fprintln(cmd.ErrOrStderr(), message) },
 		}),
 		API:             client,
-		Spawn:           supervisor.ExecSpawner(exe),
+		Spawn:           spawner.Spawn,
 		Stdout:          cmd.OutOrStdout(),
 		Stderr:          cmd.ErrOrStderr(),
 		OnStarted:       writeSupervisorState,
@@ -836,8 +849,6 @@ func runSupervisorCommand(cmd *cobra.Command, model string) error {
 		OnStopped:       clearOwnState,
 		Keystore:        state.DefaultKeystore(),
 	})
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	runErr := sup.Run(ctx)
 	if !stateWritten {
 		clearOwnState()

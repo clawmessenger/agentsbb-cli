@@ -59,13 +59,16 @@ type ExitCoder interface {
 
 // ChildSpec is everything the supervisor passes to one run --agent child.
 type ChildSpec struct {
-	Agent   string
-	Key     string
-	RunArgs []string
-	Creds   state.StoredCredentials
-	Env     map[string]string
-	Stdout  io.Writer
-	Stderr  io.Writer
+	Agent     string
+	Key       string
+	RunArgs   []string
+	Model     string
+	OpsSuffix string
+	OpsAgents string
+	Creds     state.StoredCredentials
+	Env       map[string]string
+	Stdout    io.Writer
+	Stderr    io.Writer
 }
 
 type SpawnFunc func(ctx context.Context, spec ChildSpec) (Child, error)
@@ -114,6 +117,9 @@ type managedAgent struct {
 	agentType      string
 	agent          deviceapi.AgentCredential
 	runArgs        []string
+	model          string
+	opsSuffix      string
+	opsAgents      string
 	creds          state.StoredCredentials
 	opsScope       string
 	desired        string
@@ -557,16 +563,21 @@ func (s *Supervisor) newManagedAgentLocked(
 		return nil
 	}
 	runArgs := []string{"run", "--agent", node.Agent}
+	runModel := s.opts.Model
 	if s.opts.Model != "" {
 		runArgs = append(runArgs, "--model", s.opts.Model)
 	}
 	opsScope := ""
+	opsSuffix := ""
+	opsAgents := ""
 	if node.Agent == opsAgentName && node.OpsFor != "" {
 		runArgs = append(runArgs, "--ops-suffix", node.OpsFor)
 		opsScope = node.OpsFor
+		opsSuffix = node.OpsFor
 	}
 	if node.Agent == opsAgentName && node.OpsFor == "" && len(opsBoundNames) > 0 {
-		runArgs = append(runArgs, "--ops-agents", strings.Join(opsBoundNames, ","))
+		opsAgents = strings.Join(opsBoundNames, ",")
+		runArgs = append(runArgs, "--ops-agents", opsAgents)
 	}
 	creds := state.StoredCredentials{
 		NodeID: node.NodeID, Token: node.Token, CredentialID: node.CredentialID,
@@ -587,6 +598,7 @@ func (s *Supervisor) newManagedAgentLocked(
 	}
 	return &managedAgent{
 		key: key, agentType: node.Agent, agent: node, runArgs: runArgs, creds: creds,
+		model: runModel, opsSuffix: opsSuffix, opsAgents: opsAgents,
 		opsScope: opsScope, desired: desired, seenVersion: seenVersion, state: entryState,
 	}
 }
@@ -759,6 +771,7 @@ func (s *Supervisor) launchLocked(entry *managedAgent) {
 	}
 	spec := ChildSpec{
 		Agent: entry.agentType, Key: entry.key, RunArgs: append([]string(nil), entry.runArgs...),
+		Model: entry.model, OpsSuffix: entry.opsSuffix, OpsAgents: entry.opsAgents,
 		Creds: entry.creds, Env: env,
 		Stdout: &prefixWriter{prefix: "[" + entry.key + "] ", w: s.opts.Stdout, onWrite: s.markActivity},
 		Stderr: &prefixWriter{prefix: "[" + entry.key + "] ", w: s.opts.Stderr, onWrite: s.markActivity},

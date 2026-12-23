@@ -59,6 +59,7 @@ type AcpTurnOptions struct {
 	ResumeSessionID     string
 	StrictResume        bool
 	FsRestricted        bool
+	Env                 []string
 	OnChunk             func(chunk string)
 	OnReasoningChunk    func(chunk string)
 	OnActivity          func(steps []activity.Step)
@@ -1030,7 +1031,12 @@ func RunAcpTurn(ctx context.Context, opts AcpTurnOptions) (string, error) {
 	if cwd == "" {
 		cwd = "."
 	}
-	env := os.Environ()
+	env := opts.Env
+	if env == nil {
+		env = os.Environ()
+	} else {
+		env = append([]string(nil), env...)
+	}
 	for key, value := range opts.Spec.Env {
 		env = setEnvValue(env, key, value)
 	}

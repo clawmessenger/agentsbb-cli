@@ -43,6 +43,7 @@ type bridgeOpenConfig struct {
 	hubPath    string
 	stderr     io.Writer
 	hubEnabled bool
+	lossless   bool
 	logf       func(format string, args ...interface{})
 }
 
@@ -139,7 +140,7 @@ func connectTransportWithBridge(ctx context.Context, b loopBridge, cfg bridgeOpe
 
 func startLegacyBridge(cfg bridgeOpenConfig) (*rongcloudbridge.Bridge, error) {
 	bridge, err := rongcloudbridge.Start(context.Background(), rongcloudbridge.Options{
-		BinaryPath: cfg.bridgePath, Stderr: cfg.stderr,
+		BinaryPath: cfg.bridgePath, Stderr: cfg.stderr, LosslessMessages: cfg.lossless,
 	})
 	if err != nil {
 		return nil, err
