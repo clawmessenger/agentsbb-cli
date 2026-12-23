@@ -34,13 +34,16 @@ func TestIsStaleSessionError(t *testing.T) {
 		"invalid session",
 		"session abc does not exist",
 		"session abc has expired",
+		"Error: thread/resume: thread/resume failed: paginated_threads is not supported yet (code -32601)",
+		"thread/resume failed: no rollout found for thread xyz",
+		"paginated_threads is not supported yet (code -32601)",
 	}
 	for _, message := range stale {
 		if !IsStaleSessionError(errors.New(message)) {
 			t.Fatalf("expected stale error for %q", message)
 		}
 	}
-	for _, message := range []string{"", "rate limit exceeded", "exit status 1", "network timeout"} {
+	for _, message := range []string{"", "rate limit exceeded", "exit status 1", "network timeout", "thread/resume failed: transport closed"} {
 		if IsStaleSessionError(errors.New(message)) {
 			t.Fatalf("normal error misclassified as stale: %q", message)
 		}

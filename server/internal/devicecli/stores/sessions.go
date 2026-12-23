@@ -36,7 +36,12 @@ func IsSessionID(value string) bool {
 	return true
 }
 
-var staleSessionPattern = regexp.MustCompile("(?i)no rollout found|no conversation found|no saved session|no saved copy of session|session (id )?(.* )?not found|not found.*session id|unknown session|invalid session|session .* (does not exist|has expired)")
+// Codex CLI's `exec resume` reports stale or incompatible threads through the
+// app-server RPC name (e.g. "thread/resume failed: paginated_threads is not
+// supported yet (code -32601)"). Only resume failures that mean the saved
+// thread cannot be reused qualify — transport errors must still surface so the
+// user can retry without silently losing the conversation.
+var staleSessionPattern = regexp.MustCompile("(?i)no rollout found|no conversation found|no saved session|no saved copy of session|session (id )?(.* )?not found|not found.*session id|unknown session|invalid session|session .* (does not exist|has expired)|thread/resume failed.*(not supported|unsupported|not found|no rollout|no conversation|no saved|unknown|invalid|does not exist|has expired)|paginated_threads")
 
 func StaleSessionMessage(message string) bool {
 	if message == "" {

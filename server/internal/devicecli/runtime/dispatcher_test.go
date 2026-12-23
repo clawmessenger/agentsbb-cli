@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -349,6 +350,47 @@ func TestDispatcherYourTurnAndAnsweredReplay(t *testing.T) {
 	}
 	if h.runner.callCount() != 1 {
 		t.Fatal("answered turn re-ran agent")
+	}
+}
+
+func TestDispatcherClearsStaleGroupSessionAndRetriesFresh(t *testing.T) {
+	h := newDispatcherHarness(t)
+	sessionKey := TurnSessionKey(VenueGroup, "881541")
+	h.sessions.Set(sessionKey, "stale-thread-1234")
+	var resumes []string
+	h.runner.fn = func(_ context.Context, opts agentrun.TurnOptions) (string, error) {
+		resumes = append(resumes, opts.ResumeSessionID)
+		if len(resumes) == 1 {
+			return "", errors.New("agent exited with code 1: Error: thread/resume: thread/resume failed: paginated_threads is not supported yet (code -32601)")
+		}
+		if opts.OnSessionID != nil {
+			opts.OnSessionID("fresh-thread-5678")
+		}
+		return "恢复后的回答", nil
+	}
+	content, _ := protocol.EncodeCommand("req-codex-stale", "discussion", "your_turn", map[string]interface{}{
+		"chatroom_id": "881541", "conversation_type": 3,
+		"role_prompt": "你是群成员", "requester_id": "user-1",
+	})
+	msg := InboundIMMessage{
+		ObjectName: "command", FromUserID: "sys-host", TargetID: "node",
+		ConversationType: 1, Content: content, MessageUID: "cmd-uid-stale",
+	}
+	if err := h.dispatch.Handle(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	if h.runner.callCount() != 2 {
+		t.Fatalf("runner calls = %d, want 2 (stale resume followed by fresh retry)", h.runner.callCount())
+	}
+	if len(resumes) != 2 || resumes[0] != "stale-thread-1234" || resumes[1] != "" {
+		t.Fatalf("resume IDs = %v, want [stale-thread-1234 \"\"]", resumes)
+	}
+	if got, ok := h.sessions.Get(sessionKey); !ok || got != "fresh-thread-5678" {
+		t.Fatalf("session after retry = %q %v, want fresh-thread-5678", got, ok)
+	}
+	frames := h.streamFrames(t)
+	if len(frames) == 0 || frames[len(frames)-1]["status"] != "completed" || frames[len(frames)-1]["text"] != "恢复后的回答" {
+		t.Fatalf("terminal frame = %+v, want completed with retried reply", frames)
 	}
 }
 
