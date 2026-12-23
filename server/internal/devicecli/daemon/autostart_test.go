@@ -16,12 +16,8 @@ func TestWindowsStartupVBSQuotesAndLoopFallback(t *testing.T) {
 	if !strings.Contains(vbs, `sh.CurrentDirectory = "C:\work dir"`) {
 		t.Fatalf("workdir missing: %s", vbs)
 	}
-	withLoop := appendVBWatchdogLoop(vbs, `C:\Program Files\AgentsBB\agentsbb.exe`)
-	if !strings.Contains(withLoop, startupVBSLoopMarker) || !strings.Contains(withLoop, "watchdog --loop") {
-		t.Fatalf("watchdog loop line not inserted: %s", withLoop)
-	}
-	if again := appendVBWatchdogLoop(withLoop, "x"); again != withLoop {
-		t.Fatal("watchdog loop insertion must be idempotent")
+	if strings.Contains(vbs, "watchdog --loop") || strings.Contains(vbs, startupVBSLoopMarker) {
+		t.Fatalf("logon script must not start a resident watchdog loop: %s", vbs)
 	}
 }
 
