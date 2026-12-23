@@ -22,7 +22,7 @@ var (
 // 不改任何状态。成功失败都以一个自包含的 JSON 回答（失败时非零退出码）。
 func kfRunUpdateCheck(output string) error {
 	build := kfBuildKind(version)
-	current := strings.TrimPrefix(version, "v")
+	current := cli.KfVersionFromTag(version)
 	channel := cli.KfReleaseChannel()
 
 	// dev 构建连网络都不碰：否则开发者本地构建会被正式版覆盖。
@@ -41,7 +41,7 @@ func kfRunUpdateCheck(output string) error {
 	release, err := fetchLatestRelease()
 	latest := ""
 	if release != nil {
-		latest = strings.TrimPrefix(release.TagName, "v")
+		latest = cli.KfVersionFromTag(release.TagName)
 	}
 	if err == nil && latest == "" {
 		// 渠道回了 200 但没给版本标签：这是检查失败，不是「已最新」。

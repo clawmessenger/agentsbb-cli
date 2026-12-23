@@ -747,6 +747,7 @@ func TestRunSetupCloudHandoffSuccess(t *testing.T) {
 	}))
 	defer releaseSrv.Close()
 	t.Setenv("XUANGENE_KF_RELEASE_API_BASE", releaseSrv.URL+"/api/kf/cli/releases")
+	t.Setenv("XUANGENE_KF_CLOUD_CONFIG_BASE", releaseSrv.URL+"/api/kf/cli/releases")
 
 	profile := fmt.Sprintf("kfcloud-%d", time.Now().UnixNano())
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", healthPortForProfile(profile)))

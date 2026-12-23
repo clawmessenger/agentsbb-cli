@@ -40,14 +40,26 @@
 # are immutable; the script refuses to overwrite an existing target directory.
 
 param(
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $true, ParameterSetName = "Package")]
     [string]$Version,
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $true, ParameterSetName = "Package")]
     [string]$ReleaseBase,
+    [Parameter(ParameterSetName = "Package")]
     [string]$ReleasesDir,
+    [Parameter(ParameterSetName = "Package")]
     [string]$PrebuiltDir,
-    [switch]$Publish
+    [Parameter(ParameterSetName = "Package")]
+    [switch]$Publish,
+    [Parameter(Mandatory = $true, ParameterSetName = "Mirror")]
+    [string]$MirrorFrom,
+    [Parameter(Mandatory = $true, ParameterSetName = "Mirror")]
+    [string]$MirrorDir,
+    [Parameter(Mandatory = $true, ParameterSetName = "Mirror")]
+    [string]$SiteBase
 )
+
+$IsMirrorMode = $PSBoundParameters.ContainsKey("MirrorFrom") -or
+    $PSBoundParameters.ContainsKey("MirrorDir") -or $PSBoundParameters.ContainsKey("SiteBase")
 
 $RcHubPlatforms = @("windows-amd64", "linux-amd64", "linux-arm64", "darwin-arm64")
 
@@ -105,7 +117,7 @@ KF_CLI_RELEASES_DIR is not configured. Pass -ReleasesDir, set KF_CLI_RELEASES_DI
 # Case-sensitive: official tags are lowercase-v. Four segments = KF build on an
 # official baseline (v0.4.37.1); three segments pass too for parity with
 # official releases.
-if ($Version -cnotmatch '^v\d+\.\d+\.\d+(\.\d+)?$') {
+if (-not $IsMirrorMode -and $Version -cnotmatch '^v\d+\.\d+\.\d+(\.\d+)?$') {
     throw @"
 Invalid -Version '$Version'. Must match ^v\d+\.\d+\.\d+(\.\d+)?$
 Examples: v0.4.37.1 (official 0.4.37 baseline + KF build 1), v0.1.0 (plain semver).
@@ -138,6 +150,200 @@ function Compare-KfVersion {
         if ($xa -lt $xb) { return -1 }
     }
     return 0
+}
+
+function Get-KfMirrorVersion {
+    param([string]$Tag)
+    $Value = $Tag.Trim()
+    if ($Value -notmatch '^(?:agentsbb-v|v)(\d+\.\d+\.\d+(?:\.\d+)?)$') {
+        throw "Invalid mirror version tag '$Tag'. Expected agentsbb-vX.Y.Z or vX.Y.Z."
+    }
+    return $Matches[1]
+}
+
+function Invoke-KfMirror {
+    if (-not (Test-Path -LiteralPath $MirrorFrom -PathType Container)) {
+        throw "MirrorFrom directory does not exist: $MirrorFrom"
+    }
+    if (-not (Test-Path -LiteralPath $MirrorDir -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $MirrorDir | Out-Null
+    }
+    $SiteBaseClean = $SiteBase.Trim().TrimEnd("/")
+    if ([string]::IsNullOrWhiteSpace($SiteBaseClean)) {
+        throw "-SiteBase is required for mirror mode"
+    }
+    $SiteURI = $null
+    if (-not ([uri]::TryCreate($SiteBaseClean, [UriKind]::Absolute, [ref]$SiteURI)) -or
+        ($SiteURI.Scheme -notin @("http", "https"))) {
+        throw "-SiteBase must be an absolute http(s) url: $SiteBase"
+    }
+
+    $FromDir = (Resolve-Path -LiteralPath $MirrorFrom).Path
+    $ManifestSrc = Join-Path $FromDir "manifest.json"
+    $LatestSrc = Join-Path $FromDir "latest.json"
+    if (-not (Test-Path -LiteralPath $ManifestSrc -PathType Leaf)) {
+        throw "MirrorFrom is missing manifest.json: $FromDir"
+    }
+    if (-not (Test-Path -LiteralPath $LatestSrc -PathType Leaf)) {
+        throw "MirrorFrom is missing latest.json: $FromDir"
+    }
+    try {
+        $SourceManifest = Get-Content -LiteralPath $ManifestSrc -Raw | ConvertFrom-Json
+    } catch {
+        throw "Cannot parse manifest.json: $($_.Exception.Message)"
+    }
+    try {
+        $SourceLatest = Get-Content -LiteralPath $LatestSrc -Raw | ConvertFrom-Json
+    } catch {
+        throw "Cannot parse latest.json: $($_.Exception.Message)"
+    }
+    $VersionNum = ""
+    if ($null -ne $SourceManifest -and $SourceManifest.PSObject.Properties['version'] -and -not [string]::IsNullOrWhiteSpace([string]$SourceManifest.version)) {
+        $VersionNum = ([string]$SourceManifest.version).Trim().TrimStart("v")
+    }
+    $LatestTag = ""
+    if ($null -ne $SourceLatest -and $SourceLatest.PSObject.Properties['tag_name']) {
+        $LatestTag = [string]$SourceLatest.tag_name
+    }
+    if ([string]::IsNullOrWhiteSpace($VersionNum)) {
+        if (-not [string]::IsNullOrWhiteSpace($LatestTag)) {
+            $VersionNum = Get-KfMirrorVersion $LatestTag
+        } else {
+            throw "MirrorFrom manifest.json has no version and latest.json has no tag_name"
+        }
+    } elseif ($VersionNum -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
+        throw "Invalid manifest.json version '$VersionNum' in $ManifestSrc"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($LatestTag)) {
+        $LatestVersion = Get-KfMirrorVersion $LatestTag
+        if ($LatestVersion -ne $VersionNum) {
+            throw "manifest.json version '$VersionNum' does not match latest.json tag_name '$LatestTag'"
+        }
+    }
+    $VersionTag = "v$VersionNum"
+
+    $ArchiveNames = @(
+        "xuangene-cli-$VersionNum-windows-amd64.zip",
+        "xuangene-cli-$VersionNum-windows-arm64.zip",
+        "xuangene-cli-$VersionNum-linux-amd64.tar.gz",
+        "xuangene-cli-$VersionNum-linux-arm64.tar.gz",
+        "xuangene-cli-$VersionNum-darwin-amd64.tar.gz",
+        "xuangene-cli-$VersionNum-darwin-arm64.tar.gz"
+    )
+    $RequiredNames = $ArchiveNames + @("checksums.txt", "manifest.json", "latest.json")
+    foreach ($Name in $RequiredNames) {
+        $Path = Join-Path $FromDir $Name
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+            throw "MirrorFrom is missing required flat release file: $Name"
+        }
+    }
+    $ChecksumsPath = Join-Path $FromDir "checksums.txt"
+    $ChecksumLines = @(Get-Content -LiteralPath $ChecksumsPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($ChecksumLines.Count -ne 6) {
+        throw "checksums.txt must contain exactly 6 artifact lines, got $($ChecksumLines.Count)"
+    }
+    $Seen = @{}
+    foreach ($Line in $ChecksumLines) {
+        if ($Line -notmatch '^([0-9a-fA-F]{64})\s+(.+?)\s*$') {
+            throw "Invalid checksums.txt line: $Line"
+        }
+        $ExpectedHash = $Matches[1].ToLowerInvariant()
+        $FileName = $Matches[2]
+        if ($Seen.ContainsKey($FileName)) {
+            throw "Duplicate checksums.txt entry: $FileName"
+        }
+        if ($ArchiveNames -notcontains $FileName) {
+            throw "Unexpected artifact in checksums.txt: $FileName"
+        }
+        $Seen[$FileName] = $true
+        $ActualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $FromDir $FileName)).Hash.ToLowerInvariant()
+        if ($ActualHash -ne $ExpectedHash) {
+            throw "SHA-256 mismatch for $FileName (checksums.txt=$ExpectedHash, actual=$ActualHash)"
+        }
+    }
+    foreach ($Name in $ArchiveNames) {
+        if (-not $Seen.ContainsKey($Name)) {
+            throw "checksums.txt is missing artifact: $Name"
+        }
+    }
+    $ManifestFiles = @{}
+    if ($null -eq $SourceManifest -or -not $SourceManifest.PSObject.Properties['artifacts']) {
+        throw "manifest.json is missing artifacts: $ManifestSrc"
+    }
+    foreach ($Artifact in @($SourceManifest.artifacts)) {
+        if ($null -eq $Artifact -or -not $Artifact.PSObject.Properties['file'] -or [string]::IsNullOrWhiteSpace([string]$Artifact.file)) {
+            throw "manifest.json artifact is missing file: $ManifestSrc"
+        }
+        $FileName = [string]$Artifact.file
+        if ($ArchiveNames -notcontains $FileName) {
+            throw "Unexpected manifest.json artifact: $FileName"
+        }
+        if ($ManifestFiles.ContainsKey($FileName)) {
+            throw "Duplicate manifest.json artifact: $FileName"
+        }
+        $ManifestFiles[$FileName] = $true
+    }
+    foreach ($Name in $ArchiveNames) {
+        if (-not $ManifestFiles.ContainsKey($Name)) {
+            throw "manifest.json is missing artifact: $Name"
+        }
+    }
+
+    $TargetDir = Join-Path $MirrorDir $VersionTag
+    if (Test-Path -LiteralPath $TargetDir) {
+        throw "Target already exists: $TargetDir. Immutable mirroring: a version directory is never overwritten."
+    }
+    $MirrorLatest = Join-Path $MirrorDir "latest.json"
+    if (Test-Path -LiteralPath $MirrorLatest) {
+        try {
+            $ExistingLatest = Get-Content -LiteralPath $MirrorLatest -Raw | ConvertFrom-Json
+            $ExistingTag = [string]$ExistingLatest.tag_name
+            $ExistingVersion = Get-KfMirrorVersion $ExistingTag
+        } catch {
+            throw "Cannot parse published latest.json at $MirrorLatest`: $($_.Exception.Message)"
+        }
+        $Cmp = Compare-KfVersion $VersionTag ("v$ExistingVersion")
+        if ($Cmp -le 0) {
+            throw "Version '$VersionTag' must be strictly greater than published latest tag '$ExistingTag' ($MirrorLatest)"
+        }
+    }
+
+    New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
+    foreach ($Name in ($ArchiveNames + @("checksums.txt", "manifest.json"))) {
+        Copy-Item -LiteralPath (Join-Path $FromDir $Name) -Destination (Join-Path $TargetDir $Name)
+    }
+
+    $PublishedAt = ""
+    if ($null -ne $SourceLatest -and $SourceLatest.PSObject.Properties['published_at'] -and $null -ne $SourceLatest.published_at) {
+        $PublishedAt = [string]$SourceLatest.published_at
+    }
+    $Assets = @($ArchiveNames | Sort-Object | ForEach-Object {
+        [ordered]@{
+            name = $_
+            browser_download_url = "$SiteBaseClean/$VersionTag/$_"
+        }
+    })
+    $Assets += [ordered]@{
+        name = "checksums.txt"
+        browser_download_url = "$SiteBaseClean/$VersionTag/checksums.txt"
+    }
+    $SiteLatest = [ordered]@{
+        tag_name = $VersionTag
+        html_url = ""
+        published_at = $PublishedAt
+        assets = $Assets
+    }
+    $SiteLatestJSON = $SiteLatest | ConvertTo-Json -Depth 5
+    $TargetLatest = Join-Path $TargetDir "latest.json"
+    [IO.File]::WriteAllText($TargetLatest, $SiteLatestJSON, [Text.Encoding]::ASCII)
+    [IO.File]::WriteAllText($MirrorLatest, $SiteLatestJSON, [Text.Encoding]::ASCII)
+    Write-Host "Mirrored $VersionTag -> $TargetDir (byte-identical archives/checksums/manifest)"
+    Write-Host "Pointer:  $MirrorLatest -> $VersionTag"
+}
+
+if ($IsMirrorMode) {
+    Invoke-KfMirror
+    exit 0
 }
 
 $ModuleRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -227,6 +433,14 @@ $ReleaseDir = Join-Path $KfReleaseRoot $Version
 # so the two conditions can drift -- a miss here costs one prompt, not a bad
 # channel.
 $Base = $ReleaseBase.TrimEnd("/")
+$IsGitHubBase = $Base -match '^https://api\.github\.com/repos/([^/]+)/([^/]+)/releases$'
+$GitHubOwner = ""
+$GitHubRepo = ""
+if ($IsGitHubBase) {
+    $GitHubOwner = $Matches[1]
+    $GitHubRepo = $Matches[2]
+}
+$CloudConfigBaseDefault = if ($IsGitHubBase) { "https://www.xuangene.com/api/kf/cli/releases" } else { $Base }
 $isPublicNonHTTPS = $false
 $BaseURI = $null
 if (-not ([uri]::TryCreate($Base, [UriKind]::Absolute, [ref]$BaseURI))) {
@@ -301,6 +515,7 @@ function Build-Package {
     $Ldflags = "-s -w -X main.version=$Version -X main.commit=$ShortCommit -X main.date=$Date -X main.buildKind=release"
     $Base = $ReleaseBase.TrimEnd("/")
     $Ldflags += " -X github.com/xuangene/xuangene/server/internal/cli.kfReleaseBaseDefault=$Base"
+    $Ldflags += " -X github.com/xuangene/xuangene/server/internal/cli.kfCloudConfigBaseDefault=$CloudConfigBaseDefault"
     # Build provenance, not a gate: how many dirty entries under xuangene/ at
     # packing time. 0 = clean, N = dirty; the key is absent when someone
     # bypasses this script (plain go build / goreleaser), which is itself a fact.
@@ -469,21 +684,30 @@ Write-Host "  -> $ArtifactManifestPath ($($ArtifactEntries.Count) artifacts)"
 # assets[].browser_download_url (must be absolute — the updater GETs it raw).
 # checksums.txt is listed as an asset too: findChecksumManifestAsset refuses to
 # install when it is absent from the assets list.
+if ($IsGitHubBase) {
+    $LatestTag = "agentsbb-v$VersionNum"
+    $LatestHtmlUrl = "https://github.com/$GitHubOwner/$GitHubRepo/releases/tag/$LatestTag"
+    $DownloadURLPrefix = "https://github.com/$GitHubOwner/$GitHubRepo/releases/download/$LatestTag"
+} else {
+    $LatestTag = $Version
+    $LatestHtmlUrl = ""
+    $DownloadURLPrefix = "$Base/$Version"
+}
 $Assets = @(Get-ChildItem -Path $ReleaseDir -File | Where-Object {
     $_.Name -like "*.zip" -or $_.Name -like "*.tar.gz"
 } | Sort-Object Name | ForEach-Object {
     [ordered]@{
         name = $_.Name
-        browser_download_url = "$Base/$Version/$($_.Name)"
+        browser_download_url = "$DownloadURLPrefix/$($_.Name)"
     }
 })
 $Assets += [ordered]@{
     name = "checksums.txt"
-    browser_download_url = "$Base/$Version/checksums.txt"
+    browser_download_url = "$DownloadURLPrefix/checksums.txt"
 }
 $Manifest = [ordered]@{
-    tag_name = $Version
-    html_url = ""
+    tag_name = $LatestTag
+    html_url = $LatestHtmlUrl
     published_at = $Date
     assets = $Assets
 }

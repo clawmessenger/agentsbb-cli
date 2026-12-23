@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -70,8 +69,8 @@ func runUpdate(_ *cobra.Command, _ []string) error {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not check latest version: %v\n", err)
 	} else {
-		latestVer := strings.TrimPrefix(latest.TagName, "v")
-		currentVer := strings.TrimPrefix(version, "v")
+		latestVer := cli.KfVersionFromTag(latest.TagName)
+		currentVer := cli.KfVersionFromTag(version)
 		// === KF-BEGIN (e84a0c62-3b97-4d15-8f48-9c2a6e1b7f35) ===
 		// 数值比较，不是字符串判等：两种段数是故意并存的（1.1.7 与打包的
 		// v0.4.37.1）。字符串判等会把「领先」也判成可更新，点下去是降级。
