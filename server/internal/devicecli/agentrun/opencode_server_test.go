@@ -504,6 +504,85 @@ func TestRunV2SessionHTTP(t *testing.T) {
 	}
 }
 
+func TestRunV2SessionResumeHTTP(t *testing.T) {
+	runCase := func(t *testing.T, resumeID string, strict bool) (RunV2SessionResult, error, int, string, string) {
+		t.Helper()
+		hub := newServeSSEHub()
+		mux := http.NewServeMux()
+		auth := func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("authorization") != V2AuthHeader("pw") {
+				w.WriteHeader(http.StatusUnauthorized)
+				return false
+			}
+			return true
+		}
+		created := 0
+		prompted := ""
+		seenSession := ""
+		mux.HandleFunc("/api/session/sess-old", func(w http.ResponseWriter, r *http.Request) {
+			if !auth(w, r) {
+				return
+			}
+			_, _ = io.WriteString(w, `{"data":{"id":"sess-old"}}`)
+		})
+		mux.HandleFunc("/api/session", func(w http.ResponseWriter, r *http.Request) {
+			if !auth(w, r) {
+				return
+			}
+			created++
+			_, _ = io.WriteString(w, `{"data":{"id":"sess-new"}}`)
+		})
+		promptHandler := func(sessionID string) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				if !auth(w, r) {
+					return
+				}
+				prompted = sessionID
+				if !hub.waitReady() {
+					w.WriteHeader(500)
+					return
+				}
+				hub.send("", `{"type":"session.text.delta","data":{"sessionID":"`+sessionID+`","delta":"记得"}}`)
+				hub.send("", `{"type":"session.execution.succeeded","data":{"sessionID":"`+sessionID+`"}}`)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"data":{}}`)
+			}
+		}
+		mux.HandleFunc("/api/session/sess-old/prompt", promptHandler("sess-old"))
+		mux.HandleFunc("/api/session/sess-new/prompt", promptHandler("sess-new"))
+		mux.HandleFunc("/api/event", func(w http.ResponseWriter, r *http.Request) {
+			if !auth(w, r) {
+				return
+			}
+			hub.handler(w, r)
+		})
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		result, err := RunV2Session(context.Background(), RunV2SessionOptions{
+			BaseURL: srv.URL, Password: "pw", Prompt: "还记得吗", ResumeSessionID: resumeID,
+			StrictResume: strict, OnSessionID: func(id string) { seenSession = id },
+		})
+		return result, err, created, prompted, seenSession
+	}
+
+	result, err, created, prompted, seenSession := runCase(t, "sess-old", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.SessionID != "sess-old" || result.Text != "记得" || created != 0 || prompted != "sess-old" || seenSession != "sess-old" {
+		t.Fatalf("resume result=%+v created=%d prompted=%q seen=%q", result, created, prompted, seenSession)
+	}
+
+	if _, err, created, _, _ := runCase(t, "sess-missing", true); err == nil || !strings.Contains(err.Error(), "session sess-missing not found") || created != 0 {
+		t.Fatalf("strict missing err=%v created=%d", err, created)
+	}
+
+	result, err, created, prompted, seenSession = runCase(t, "sess-missing", false)
+	if err != nil || result.SessionID != "sess-new" || created != 1 || prompted != "sess-new" || seenSession != "sess-new" {
+		t.Fatalf("non-strict missing result=%+v err=%v created=%d prompted=%q seen=%q", result, err, created, prompted, seenSession)
+	}
+}
+
 func TestOpencodeV2ProbeAndStartupFailureMatcher(t *testing.T) {
 	srv401 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }))
 	defer srv401.Close()

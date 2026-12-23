@@ -56,18 +56,22 @@ type OpenCodeV2Error struct {
 func (e *OpenCodeV2Error) Error() string { return e.Message }
 
 type RunV2SessionOptions struct {
-	BaseURL      string
-	Password     string
-	Prompt       string
-	Model        string
-	Timeout      time.Duration
-	OnText       func(delta string)
-	OnReasoning  func(delta string)
-	OnActivity   func(steps []activity.Step)
-	MaxTextChars int
+	BaseURL         string
+	Password        string
+	Prompt          string
+	Model           string
+	Timeout         time.Duration
+	OnText          func(delta string)
+	OnReasoning     func(delta string)
+	OnActivity      func(steps []activity.Step)
+	OnSessionID     func(sessionID string)
+	ResumeSessionID string
+	StrictResume    bool
+	MaxTextChars    int
 }
 
 type RunV2SessionResult struct {
+	SessionID         string
 	Text              string
 	SawDelta          bool
 	DeltaCount        int
@@ -455,32 +459,53 @@ func RunV2Session(parent context.Context, opts RunV2SessionOptions) (result RunV
 	}()
 
 	baseURL := strings.TrimRight(opts.BaseURL, "/")
+	authHeaders := map[string]string{"authorization": V2AuthHeader(opts.Password)}
 	if opts.Timeout > 0 {
 		timer = time.AfterFunc(opts.Timeout, func() {
 			timedOut.Store(true)
 			cancel()
 		})
 	}
-	createBody := map[string]interface{}{"title": "agentsbb"}
-	if modelRef, ok := ToV2ModelRef(opts.Model); ok {
-		createBody["model"] = modelRef
-	}
-	status, body, reqErr := opencodeJSONRequest(ctx, client, http.MethodPost, baseURL+"/api/session", createBody,
-		map[string]string{"authorization": V2AuthHeader(opts.Password)})
-	if reqErr != nil {
-		return result, reqErr
-	}
-	if status != 200 {
-		return result, &OpenCodeV2Error{Message: fmt.Sprintf("POST /api/session -> HTTP %d: %s", status, openCodeClipChars(body, 200))}
-	}
-	var created interface{}
-	if json.Unmarshal([]byte(body), &created) == nil {
-		if raw := v2Nested(created, "data", "id"); raw != nil {
-			sessionID = fmt.Sprintf("%v", raw)
+	if resumeID := strings.TrimSpace(opts.ResumeSessionID); resumeID != "" {
+		status, body, reqErr := opencodeJSONRequest(ctx, client, http.MethodGet,
+			baseURL+"/api/session/"+openCodeURLEscape(resumeID), nil, authHeaders)
+		if reqErr != nil {
+			return result, reqErr
+		}
+		if status == 200 {
+			sessionID = resumeID
+		} else if status == 404 {
+			if opts.StrictResume {
+				return result, fmt.Errorf("session %s not found", resumeID)
+			}
+		} else {
+			return result, &OpenCodeV2Error{Message: fmt.Sprintf("GET /api/session/%s -> HTTP %d: %s", resumeID, status, openCodeClipChars(body, 200))}
 		}
 	}
 	if sessionID == "" {
-		return result, &OpenCodeV2Error{Message: "POST /api/session returned no id"}
+		createBody := map[string]interface{}{"title": "agentsbb"}
+		if modelRef, ok := ToV2ModelRef(opts.Model); ok {
+			createBody["model"] = modelRef
+		}
+		status, body, reqErr := opencodeJSONRequest(ctx, client, http.MethodPost, baseURL+"/api/session", createBody, authHeaders)
+		if reqErr != nil {
+			return result, reqErr
+		}
+		if status != 200 {
+			return result, &OpenCodeV2Error{Message: fmt.Sprintf("POST /api/session -> HTTP %d: %s", status, openCodeClipChars(body, 200))}
+		}
+		var created interface{}
+		if json.Unmarshal([]byte(body), &created) == nil {
+			if raw := v2Nested(created, "data", "id"); raw != nil {
+				sessionID = fmt.Sprintf("%v", raw)
+			}
+		}
+		if sessionID == "" {
+			return result, &OpenCodeV2Error{Message: "POST /api/session returned no id"}
+		}
+	}
+	if opts.OnSessionID != nil {
+		opts.OnSessionID(sessionID)
 	}
 
 	sseReq, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/event", nil)
@@ -488,7 +513,7 @@ func RunV2Session(parent context.Context, opts RunV2SessionOptions) (result RunV
 		return result, err
 	}
 	sseReq.Header.Set("accept", "text/event-stream")
-	sseReq.Header.Set("authorization", V2AuthHeader(opts.Password))
+	sseReq.Header.Set("authorization", authHeaders["authorization"])
 	sseResp, reqErr := client.Do(sseReq)
 	if reqErr != nil {
 		return result, reqErr
@@ -544,10 +569,10 @@ func RunV2Session(parent context.Context, opts RunV2SessionOptions) (result RunV
 		}
 	}()
 
-	status, body, reqErr = opencodeJSONRequest(ctx, client, http.MethodPost,
+	status, body, reqErr := opencodeJSONRequest(ctx, client, http.MethodPost,
 		baseURL+"/api/session/"+openCodeURLEscape(sessionID)+"/prompt",
 		map[string]interface{}{"text": opts.Prompt},
-		map[string]string{"authorization": V2AuthHeader(opts.Password)})
+		authHeaders)
 	if overflow.Load() && opts.MaxTextChars > 0 {
 		return result, &OpenCodeV2Error{Message: fmt.Sprintf("opencode reply exceeded %d chars", opts.MaxTextChars), Truncated: true}
 	}
@@ -628,7 +653,7 @@ func RunV2Session(parent context.Context, opts RunV2SessionOptions) (result RunV
 		}
 	}
 	return RunV2SessionResult{
-		Text: finalText, SawDelta: snap.sawDelta, DeltaCount: snap.deltaCount,
+		SessionID: sessionID, Text: finalText, SawDelta: snap.sawDelta, DeltaCount: snap.deltaCount,
 		ReasoningChars: snap.reasoningChars, EndedOnFailedTool: endedOnFailedTool, FailedStep: failedStep,
 	}, nil
 }

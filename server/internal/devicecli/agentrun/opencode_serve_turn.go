@@ -417,7 +417,9 @@ func runOpenCodeServerTurnInner(ctx context.Context, opts TurnOptions) (string, 
 	result, err := RunServerSession(ctx, RunServerSessionOptions{
 		BaseURL: proc.url, Password: proc.password, Prompt: opts.Prompt, Model: opts.Model,
 		Timeout: opts.Timeout, OnText: opts.OnChunk, OnReasoning: opts.OnReasoningChunk,
-		OnActivity: opts.OnActivity, MaxTextChars: openCodeMaxTextChars(hardLimit),
+		OnActivity: opts.OnActivity, OnSessionID: opts.OnSessionID,
+		ResumeSessionID: opts.ResumeSessionID, StrictResume: opts.StrictResume,
+		MaxTextChars: openCodeMaxTextChars(hardLimit),
 	})
 	if err != nil {
 		return "", err

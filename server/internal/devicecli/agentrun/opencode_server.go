@@ -356,18 +356,22 @@ type OpenCodeServerError struct {
 func (e *OpenCodeServerError) Error() string { return e.Message }
 
 type RunServerSessionOptions struct {
-	BaseURL      string
-	Password     string
-	Prompt       string
-	Model        string
-	Timeout      time.Duration
-	OnText       func(delta string)
-	OnReasoning  func(delta string)
-	OnActivity   func(steps []activity.Step)
-	MaxTextChars int
+	BaseURL         string
+	Password        string
+	Prompt          string
+	Model           string
+	Timeout         time.Duration
+	OnText          func(delta string)
+	OnReasoning     func(delta string)
+	OnActivity      func(steps []activity.Step)
+	OnSessionID     func(sessionID string)
+	ResumeSessionID string
+	StrictResume    bool
+	MaxTextChars    int
 }
 
 type RunServerSessionResult struct {
+	SessionID         string
 	Text              string
 	SawDelta          bool
 	DeltaCount        int
@@ -462,13 +466,15 @@ func RunServerSession(ctx context.Context, opts RunServerSessionOptions) (RunSer
 		v2, err := RunV2Session(ctx, RunV2SessionOptions{
 			BaseURL: opts.BaseURL, Password: opts.Password, Prompt: opts.Prompt, Model: opts.Model,
 			Timeout: opts.Timeout, OnText: opts.OnText, OnReasoning: opts.OnReasoning,
-			OnActivity: opts.OnActivity, MaxTextChars: opts.MaxTextChars,
+			OnActivity: opts.OnActivity, OnSessionID: opts.OnSessionID,
+			ResumeSessionID: opts.ResumeSessionID, StrictResume: opts.StrictResume,
+			MaxTextChars: opts.MaxTextChars,
 		})
 		if err != nil {
 			return RunServerSessionResult{}, err
 		}
 		return RunServerSessionResult{
-			Text: v2.Text, SawDelta: v2.SawDelta, DeltaCount: v2.DeltaCount,
+			SessionID: v2.SessionID, Text: v2.Text, SawDelta: v2.SawDelta, DeltaCount: v2.DeltaCount,
 			ReasoningChars: v2.ReasoningChars, IdleSeen: true,
 			EndedOnFailedTool: v2.EndedOnFailedTool, FailedStep: v2.FailedStep,
 		}, nil
@@ -525,29 +531,50 @@ func runServerSession1x(parent context.Context, opts RunServerSessionOptions) (r
 		}
 	}()
 
-	status, body, reqErr := opencodeJSONRequest(ctx, client, http.MethodPost, strings.TrimRight(opts.BaseURL, "/")+"/session", map[string]interface{}{"title": "agentsbb"}, nil)
-	if reqErr != nil {
-		return result, reqErr
-	}
-	if status != 200 {
-		return result, &OpenCodeServerError{Message: fmt.Sprintf("POST /session -> HTTP %d: %s", status, openCodeClipChars(body, 200))}
-	}
-	var created interface{}
-	if json.Unmarshal([]byte(body), &created) == nil {
-		if record := serveAsRecord(created); record != nil {
-			if raw := record["id"]; raw != nil {
-				sessionID = fmt.Sprintf("%v", raw)
+	baseURL := strings.TrimRight(opts.BaseURL, "/")
+	if resumeID := strings.TrimSpace(opts.ResumeSessionID); resumeID != "" {
+		status, body, reqErr := opencodeJSONRequest(ctx, client, http.MethodGet, baseURL+"/session/"+openCodeURLEscape(resumeID), nil, nil)
+		if reqErr != nil {
+			return result, reqErr
+		}
+		if status == 200 {
+			sessionID = resumeID
+		} else if status == 404 {
+			if opts.StrictResume {
+				return result, fmt.Errorf("session %s not found", resumeID)
 			}
+		} else {
+			return result, &OpenCodeServerError{Message: fmt.Sprintf("GET /session/%s -> HTTP %d: %s", resumeID, status, openCodeClipChars(body, 200))}
 		}
 	}
 	if sessionID == "" {
-		return result, &OpenCodeServerError{Message: "POST /session returned no id"}
+		status, body, reqErr := opencodeJSONRequest(ctx, client, http.MethodPost, baseURL+"/session", map[string]interface{}{"title": "agentsbb"}, nil)
+		if reqErr != nil {
+			return result, reqErr
+		}
+		if status != 200 {
+			return result, &OpenCodeServerError{Message: fmt.Sprintf("POST /session -> HTTP %d: %s", status, openCodeClipChars(body, 200))}
+		}
+		var created interface{}
+		if json.Unmarshal([]byte(body), &created) == nil {
+			if record := serveAsRecord(created); record != nil {
+				if raw := record["id"]; raw != nil {
+					sessionID = fmt.Sprintf("%v", raw)
+				}
+			}
+		}
+		if sessionID == "" {
+			return result, &OpenCodeServerError{Message: "POST /session returned no id"}
+		}
+	}
+	if opts.OnSessionID != nil {
+		opts.OnSessionID(sessionID)
 	}
 	stateMu.Lock()
 	state.SessionID = sessionID
 	stateMu.Unlock()
 
-	sseReq, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(opts.BaseURL, "/")+"/event", nil)
+	sseReq, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/event", nil)
 	if reqErr != nil {
 		return result, reqErr
 	}
@@ -601,8 +628,8 @@ func runServerSession1x(parent context.Context, opts RunServerSessionOptions) (r
 	if modelRef, ok := ToRequestModel(opts.Model); ok {
 		requestBody["model"] = modelRef
 	}
-	status, body, reqErr = opencodeJSONRequest(ctx, client, http.MethodPost,
-		strings.TrimRight(opts.BaseURL, "/")+"/session/"+openCodeURLEscape(sessionID)+"/message", requestBody, nil)
+	status, body, reqErr := opencodeJSONRequest(ctx, client, http.MethodPost,
+		baseURL+"/session/"+openCodeURLEscape(sessionID)+"/message", requestBody, nil)
 	if overflow.Load() && opts.MaxTextChars > 0 {
 		return result, &OpenCodeServerError{Message: fmt.Sprintf("opencode reply exceeded %d chars", opts.MaxTextChars), Truncated: true}
 	}
@@ -679,7 +706,7 @@ func runServerSession1x(parent context.Context, opts RunServerSessionOptions) (r
 		}
 	}
 	return RunServerSessionResult{
-		Text: finalText, SawDelta: sawDelta, DeltaCount: deltaCount,
+		SessionID: sessionID, Text: finalText, SawDelta: sawDelta, DeltaCount: deltaCount,
 		ReasoningChars: reasoningLen, IdleSeen: idleSeen,
 		EndedOnFailedTool: failedStep != nil, FailedStep: failedStep, Usage: usage,
 	}, nil
