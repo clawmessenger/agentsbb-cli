@@ -44,7 +44,7 @@ type GitHubRelease struct {
 // uses this to skip self-update for source builds, where downgrading to a
 // public release would clobber unreleased changes.
 func IsReleaseVersion(v string) bool {
-	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
+	s := KfVersionFromTag(v)
 	if s == "" {
 		return false
 	}
@@ -94,7 +94,7 @@ func IsNewerVersion(latest, current string) bool {
 // downgrade a developer build to a public release just because the
 // dev-describe patch happened to look numeric after trimming.
 func parseReleaseVersion(v string) ([3]int, bool) {
-	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
+	s := KfVersionFromTag(v)
 	if s == "" {
 		return [3]int{}, false
 	}
@@ -133,17 +133,8 @@ func releaseArchiveExtension(goos string) string {
 	return "tar.gz"
 }
 
-func normalizeReleaseTag(targetVersion string) string {
-	tag := strings.TrimSpace(targetVersion)
-	if !strings.HasPrefix(tag, "v") {
-		tag = "v" + tag
-	}
-	return tag
-}
-
 func releaseAssetCandidates(targetVersion, goos, goarch string) []string {
-	tag := normalizeReleaseTag(targetVersion)
-	version := strings.TrimPrefix(tag, "v")
+	version := KfVersionFromTag(targetVersion)
 	ext := releaseArchiveExtension(goos)
 	// Prefer the versioned name (current scheme); fall back to the legacy
 	// `xuangene_{os}_{arch}` name for releases that still ship it.
@@ -223,18 +214,25 @@ func verifyAssetSHA256(data []byte, expectedHex, assetName string) error {
 	return nil
 }
 
+// ManualDownloadURL is shown when the unauthenticated GitHub release API is
+// rate limited.
+const ManualDownloadURL = "https://github.com/clawmessenger/agentsbb-cli/releases/latest"
+
+func kfReleaseAPIStatusError(channel string, statusCode int) error {
+	if kfChannelIsAgentsbbGitHub(channel) && (statusCode == http.StatusForbidden || statusCode == http.StatusTooManyRequests) {
+		return fmt.Errorf("release API rate limited (HTTP %d) on GitHub (unauthenticated limit 60/h/IP); download manually from %s or set XUANGENE_KF_RELEASE_API_BASE to a self-hosted channel", statusCode, ManualDownloadURL)
+	}
+	return fmt.Errorf("release API returned %d", statusCode)
+}
+
 func fetchReleaseByTag(tag string) (*GitHubRelease, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
-	// === KF-BEGIN (a3b4c5d6-7e8f-4a92-8b13-c4d5e6f7b829) ===
-	// KF: route per-tag manifest lookups through the self-hosted channel when
-	// XUANGENE_KF_RELEASE_API_BASE is set. {base}/{tag} mirrors the KF release
-	// directory layout (each tag dir carries its own latest.json).
-	releaseURL := OfficialReleaseAPIBase + "/tags/" + tag
-	if base := KFReleaseAPIBase(); base != "" {
-		releaseURL = base + "/" + tag
+	channel := KfReleaseChannel()
+	releaseURL := channel + "/" + tag
+	if kfChannelIsGitHub(channel) {
+		releaseURL = channel + "/tags/" + tag
 	}
 	req, err := http.NewRequest(http.MethodGet, releaseURL, nil)
-	// === KF-END (b4c5d6e7-8f90-4ba3-9c24-d5e6f7a8c93a) ===
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +245,7 @@ func fetchReleaseByTag(tag string) (*GitHubRelease, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("release API returned %d", resp.StatusCode)
+		return nil, kfReleaseAPIStatusError(channel, resp.StatusCode)
 	}
 
 	var release GitHubRelease
@@ -260,15 +258,9 @@ func fetchReleaseByTag(tag string) (*GitHubRelease, error) {
 // FetchLatestRelease fetches the latest release tag from the xuangene GitHub repo.
 func FetchLatestRelease() (*GitHubRelease, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
-	// === KF-BEGIN (c5d6e7f8-9a01-4bc4-8d35-e6f7a8b9d04b) ===
-	// KF: check the self-hosted channel first; fall back to official GitHub
-	// when XUANGENE_KF_RELEASE_API_BASE is unset (upstream behaviour).
-	releaseURL := OfficialReleaseAPIBase + "/latest"
-	if base := KFReleaseAPIBase(); base != "" {
-		releaseURL = base + "/latest"
-	}
+	channel := KfReleaseChannel()
+	releaseURL := channel + "/latest"
 	req, err := http.NewRequest(http.MethodGet, releaseURL, nil)
-	// === KF-END (d6e7f8a9-0b12-4cd5-8e46-f7a8b9c0e15c) ===
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +273,7 @@ func FetchLatestRelease() (*GitHubRelease, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("release API returned %d", resp.StatusCode)
+		return nil, kfReleaseAPIStatusError(channel, resp.StatusCode)
 	}
 
 	var release GitHubRelease
@@ -406,10 +398,16 @@ func UpdateViaDownload(targetVersion string) (string, error) {
 	return UpdateViaDownloadWithTimeout(targetVersion, DefaultUpdateDownloadTimeout)
 }
 
+// test hooks for the direct download transaction.
+var (
+	kfSelfExecResolve = selfexec.Resolve
+	kfInstallArchive  = kfInstallDownloadedArchive
+)
+
 // UpdateViaDownloadWithTimeout downloads the latest release binary with a caller-selected timeout.
 func UpdateViaDownloadWithTimeout(targetVersion string, downloadTimeout time.Duration) (string, error) {
 	// Determine current binary path.
-	exePath, err := selfexec.Resolve()
+	exePath, err := kfSelfExecResolve()
 	if err != nil {
 		return "", fmt.Errorf("resolve executable path: %w", err)
 	}
@@ -418,7 +416,7 @@ func UpdateViaDownloadWithTimeout(targetVersion string, downloadTimeout time.Dur
 		return "", fmt.Errorf("resolve symlink: %w", err)
 	}
 
-	tag := normalizeReleaseTag(targetVersion)
+	tag := KfReleaseTagFor(targetVersion)
 	release, err := fetchReleaseByTag(tag)
 	if err != nil {
 		return "", fmt.Errorf("fetch release metadata: %w", err)
@@ -470,7 +468,7 @@ func UpdateViaDownloadWithTimeout(targetVersion string, downloadTimeout time.Dur
 	// KF: extract the whitelisted binaries (xuangene + hub/bridge on rc_hub
 	// available platforms), run `agentsbb-rc-hub stop --all` when a hub binary
 	// is present, then replace all files as one transaction with rollback.
-	if err := kfInstallDownloadedArchive(exePath, archiveData); err != nil {
+	if err := kfInstallArchive(exePath, archiveData); err != nil {
 		return "", err
 	}
 	// === KF-END (4b8d2e65-7c13-49a0-b5f2-6d9e3a71c8f4) ===

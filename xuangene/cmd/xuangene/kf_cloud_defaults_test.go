@@ -9,6 +9,12 @@ import (
 )
 
 func TestCloudDefaults_EmbeddedJSONValid(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	t.Setenv("XUANGENE_KF_CLOUD_CONFIG_BASE", srv.URL+"/api/kf/cli/releases")
+
 	serverURL, appURL, err := cloudDefaults()
 	if err != nil {
 		t.Fatalf("cloudDefaults: %v", err)
@@ -48,7 +54,7 @@ func TestCloudDefaults_ServerReachable_UsesServerValues(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	t.Setenv("XUANGENE_KF_RELEASE_API_BASE", srv.URL+"/api/kf/cli/releases")
+	t.Setenv("XUANGENE_KF_CLOUD_CONFIG_BASE", srv.URL+"/api/kf/cli/releases")
 	serverURL, appURL, err := cloudDefaults()
 	if err != nil {
 		t.Fatalf("cloudDefaults: %v", err)
@@ -68,7 +74,7 @@ func TestCloudDefaults_ServerMissingConfig_FallsBackToEmbeddedJSON(t *testing.T)
 	}))
 	defer srv.Close()
 
-	t.Setenv("XUANGENE_KF_RELEASE_API_BASE", srv.URL+"/api/kf/cli/releases")
+	t.Setenv("XUANGENE_KF_CLOUD_CONFIG_BASE", srv.URL+"/api/kf/cli/releases")
 	serverURL, appURL, err := cloudDefaults()
 	if err != nil {
 		t.Fatalf("cloudDefaults: %v", err)
@@ -86,5 +92,65 @@ func TestCloudDefaults_ServerMissingConfig_FallsBackToEmbeddedJSON(t *testing.T)
 	}
 	if appURL != embedded.AppURL {
 		t.Errorf("app_url: want embedded %q, got %q", embedded.AppURL, appURL)
+	}
+}
+
+func embeddedCloudDefaults(t *testing.T) (string, string) {
+	t.Helper()
+	var embedded struct {
+		ServerURL string `json:"server_url"`
+		AppURL    string `json:"app_url"`
+	}
+	if err := json.Unmarshal(cloudDefaultsJSON, &embedded); err != nil {
+		t.Fatalf("parse embedded kf_cloud_defaults.json: %v", err)
+	}
+	return embedded.ServerURL, embedded.AppURL
+}
+
+func TestCloudDefaults_ReleaseBaseDoesNotDriveConfig(t *testing.T) {
+	releaseHit := false
+	releaseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		releaseHit = true
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer releaseSrv.Close()
+
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/kf/cli/config" {
+			t.Errorf("unexpected config path %q, want /api/kf/cli/config", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		io.WriteString(w, `{"server_url":"https://cloud-server.example","app_url":"https://cloud-app.example"}`)
+	}))
+	defer cloudSrv.Close()
+
+	t.Setenv("XUANGENE_KF_RELEASE_API_BASE", releaseSrv.URL+"/api/kf/cli/releases")
+	t.Setenv("XUANGENE_KF_CLOUD_CONFIG_BASE", cloudSrv.URL+"/api/kf/cli/releases")
+	serverURL, appURL, err := cloudDefaults()
+	if err != nil {
+		t.Fatalf("cloudDefaults: %v", err)
+	}
+	if serverURL != "https://cloud-server.example" || appURL != "https://cloud-app.example" {
+		t.Fatalf("cloudDefaults = %q/%q, want cloud config values", serverURL, appURL)
+	}
+	if releaseHit {
+		t.Fatal("release API base must not be used to derive the cloud config endpoint")
+	}
+}
+
+func TestCloudDefaults_UnreachableConfigFallsBackToEmbedded(t *testing.T) {
+	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	deadURL := dead.URL
+	dead.Close()
+
+	t.Setenv("XUANGENE_KF_CLOUD_CONFIG_BASE", deadURL+"/api/kf/cli/releases")
+	serverURL, appURL, err := cloudDefaults()
+	if err != nil {
+		t.Fatalf("cloudDefaults: %v", err)
+	}
+	wantServer, wantApp := embeddedCloudDefaults(t)
+	if serverURL != wantServer || appURL != wantApp {
+		t.Fatalf("cloudDefaults = %q/%q, want embedded %q/%q", serverURL, appURL, wantServer, wantApp)
 	}
 }

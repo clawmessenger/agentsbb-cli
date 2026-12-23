@@ -5124,6 +5124,10 @@ func (d *Daemon) tryBeginServerUpdate(ctx context.Context) serverUpdateAcquireRe
 	}
 }
 
+// KF: indirect hook so tests can prove runUpdate passes the target through
+// to the downloader without touching the test binary.
+var kfUpdateViaDownload = cli.UpdateViaDownload
+
 // runUpdate executes the brew-or-download upgrade against targetVersion and
 // returns the human-readable output (always populated, even on failure when
 // brew gives us a useful diagnostic). The caller is responsible for the
@@ -5142,7 +5146,7 @@ func (d *Daemon) runUpdate(targetVersion string) (string, error) {
 		return "", fmt.Errorf("custom KF build; update refused: set XUANGENE_KF_RELEASE_API_BASE to the self-hosted release channel")
 	}
 	// === KF-END (f8a9b0c1-2d34-4ef7-8a68-b9c0d1e2f37e) ===
-	if cli.IsBrewInstall() {
+	if isBrewInstall() {
 		d.logger.Info("updating CLI via Homebrew...")
 		out, err := cli.UpdateViaBrew()
 		if err != nil {
@@ -5151,7 +5155,7 @@ func (d *Daemon) runUpdate(targetVersion string) (string, error) {
 		return out, nil
 	}
 	d.logger.Info("updating CLI via direct download...", "target_version", targetVersion)
-	out, err := cli.UpdateViaDownload(targetVersion)
+	out, err := kfUpdateViaDownload(targetVersion)
 	if err != nil {
 		return out, fmt.Errorf("download update failed: %w", err)
 	}

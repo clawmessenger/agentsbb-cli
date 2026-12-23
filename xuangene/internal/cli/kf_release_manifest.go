@@ -99,6 +99,9 @@ func kfManifestURL(channel, tag, file, assetURL string) (string, error) {
 	if strings.HasPrefix(strings.ToLower(assetURL), "https://") {
 		return assetURL, nil
 	}
+	if kfChannelIsGitHub(channel) {
+		return "", fmt.Errorf("GitHub channel returned a non-https asset url (%s); refusing to rebuild it from %s", assetURL, channel)
+	}
 	base := strings.TrimRight(channel, "/")
 	if base == "" {
 		return "", fmt.Errorf("channel returned a non-https asset url (%s) and no base is configured to rebuild it", assetURL)
@@ -153,7 +156,7 @@ func KfBuildReleaseManifest() KfReleaseManifest {
 	if err != nil {
 		return kfManifestFailure("release-check-failed", fmt.Sprintf("fetch release metadata: %v", err))
 	}
-	version := strings.TrimPrefix(release.TagName, "v")
+	version := KfVersionFromTag(release.TagName)
 	if version == "" {
 		return kfManifestFailure("release-check-failed", "release channel returned no version tag")
 	}
@@ -301,18 +304,21 @@ func kfManifestFromStatic(channel string, release *GitHubRelease, version string
 // 是否来自 release asset（官方渠道形状），供 source 字段区分。任何其它错误都
 // 原样返回，由调用方归为 release-check-failed（可重试），不回落到旧数据源。
 func kfFetchStaticManifest(channel string, release *GitHubRelease) ([]byte, bool, bool, error) {
-	staticURL := strings.TrimRight(channel, "/") + "/" + release.TagName + "/" + kfStaticManifestName
-	data, err := kfManifestFetchURL(staticURL, 30*time.Second)
-	if err == nil {
-		return data, false, false, nil
-	}
-	var statusErr *kfHTTPStatusError
-	if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusNotFound {
-		return nil, false, false, err
+	if !kfChannelIsGitHub(channel) {
+		staticURL := strings.TrimRight(channel, "/") + "/" + release.TagName + "/" + kfStaticManifestName
+		data, err := kfManifestFetchURL(staticURL, 30*time.Second)
+		if err == nil {
+			return data, false, false, nil
+		}
+		var statusErr *kfHTTPStatusError
+		if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusNotFound {
+			return nil, false, false, err
+		}
 	}
 
-	// 官方渠道把 manifest.json 作为 release asset 发布，地址不是
-	// {base}/{tag}/... 形状；只在静态路径 404 时按精确名再找一次。
+	// GitHub release assets carry manifest.json directly under the release's
+	// browser_download_url; site channels only fall back here after the
+	// {channel}/{tag}/manifest.json probe returned 404.
 	for _, asset := range release.Assets {
 		if asset.Name != kfStaticManifestName || asset.BrowserDownloadURL == "" {
 			continue
