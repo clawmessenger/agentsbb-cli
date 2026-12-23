@@ -32,8 +32,12 @@ jobs:
         with:
           go-version-file: xuangene/go.mod
           cache-dependency-path: xuangene/go.sum
-      - name: Test
-        run: go test -timeout 30m ./...
+      - name: Test (ubuntu, excluding pkg/agent)
+        run: |
+          packages=$(go list ./... | grep -v '/pkg/agent')
+          go test -timeout 30m $packages
+      - name: Test pkg/agent (ubuntu, throttled)
+        run: go test -timeout 30m -p 2 -parallel 2 ./pkg/agent/...
 
   build:
     needs: test

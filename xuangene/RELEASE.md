@@ -2,9 +2,10 @@
 
 ## 版本与 tag
 
-- 璇玑 CLI 与 agentsbb CLI 使用**统一版本号**，从 `v2.0.0` 起（高于 agentsbb
-  1.3.97 与旧 xuangene 1.1.22，避免客户端更新判降级）。
-- 统一发版 tag：`agentsbb-vX.Y.Z`（例如 `agentsbb-v2.0.0`）。同一 tag 同时触发
+- 璇玑 CLI 与 agentsbb CLI 发版同号：xuangene 版本与 agentsbb tag `agentsbb-vX.Y.Z`
+  同号（当前 `1.3.x`，即 xuangene 版本 = 同号 `X.Y.Z`），可正常从旧 `1.1.22` 升级。
+  若后续确需 xuangene `v2.0.0`，须两侧一起跳到 `agentsbb-v2.0.0`，不单独发布。
+- 统一发版 tag：`agentsbb-vX.Y.Z`（例如 `agentsbb-v1.3.110`）。同一 tag 同时触发
   `agentsbb-release.yml` 与 `xuangene-release.yml`，两者互不覆盖产物：
   - agentsbb 产物保持原有 `agentsbb-*` 资产名与 `SHA256SUMS`；
   - xuangene 产物使用 `xuangene-cli-<ver>-<os>-<arch>.(zip|tar.gz)`、`checksums.txt`、
@@ -16,7 +17,7 @@
 
 ```powershell
 cd agentsbb_cli
-.\xuangene\scripts\kf_package_cli.ps1 -Version v2.0.0 `
+.\xuangene\scripts\kf_package_cli.ps1 -Version v1.3.110 `
   -ReleaseBase https://<release-host>/api/kf/cli/releases `
   -ReleasesDir <releases-dir> -Publish
 ```
@@ -41,7 +42,7 @@ cd agentsbb_cli
 1. 打并推送 tag `agentsbb-vX.Y.Z`。
 2. GitHub Actions `xuangene-release.yml`（测试 job 在 ubuntu-latest；打包 job 在
    windows-latest / pwsh，依赖测试 job）：
-   - 测试 job 在 `xuangene/` 运行 `go test -timeout 30m ./...`（Linux 环境无 Windows 平台基线失败）；
+   - 测试 job 在 `xuangene/` 与 `xuangene-ci.yml` 对齐：除 `pkg/agent` 外运行 `go test -timeout 30m`，`pkg/agent` 单独 `go test -timeout 30m -p 2 -parallel 2 ./pkg/agent/...`（Linux 环境无 Windows 平台基线失败）；
    - 打包 job 解析 tag 去掉 `agentsbb-` 前缀得到 `vX.Y.Z`，并读取 `XUANGENE_RELEASE_BASE`；
    - 运行 `kf_package_cli.ps1 -Publish` 到临时 ReleasesDir，产出 6 平台归档与三份清单；
    - 解压 windows-amd64 归档执行 `xuangene.exe version --output json` 冒烟（校验 version、`build_dirty_inputs == 0`、`os == windows`）；
