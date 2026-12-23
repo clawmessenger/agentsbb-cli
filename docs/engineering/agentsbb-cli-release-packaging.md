@@ -23,9 +23,19 @@
    - `agentsbb-release.yml` 追加 4 平台 `agentsbb-rc-hub-<os>-<arch>[.exe]`（os/arch 命名：`windows-x64`/`linux-x64`/`linux-arm64`/`darwin-arm64`；与 xuangene 归档内 hub 同源同 SHA）。
    - 若当前 agentsbb 资产/二进制不能独立提供可用 `agentsbb-rongcloud-bridge[.exe]`，则同时追加 `agentsbb-rongcloud-bridge-<os>-<arch>[.exe]` 资产（与 xuangene 归档同源同 SHA）；`SHA256SUMS` 覆盖新资产。
    - xuangene 归档保持三文件不变（`xuangene`、`agentsbb-rc-hub[.exe]`、`agentsbb-rongcloud-bridge[.exe]`）。
-   - 验收：**仅装 agentsbb CLI 的机器设 `AGENTSBB_RC_HUB=1` 能拉起 `agentsbb-rc-hub` 并找到 bridge**（`resolveHubPath` / `resolveBridgePath` 只靠同目录/PATH/env，不依赖 xuangene 目录）；发布说明写清查找顺序与 `AGENTSBB_RC_HUB_PATH` / `AGENTSBB_BRIDGE_PATH`。S4 启用开关前此资产必须齐。状态：已指派小m 实施（小斯评审），要求见 §5。
-4. **版本策略**：以 `agentsbb tag agentsbb-vX.Y.Z` 为两产品唯一版本号，xuangene 版本 = 同号 X.Y.Z（当前 1.3.x；xuangene updater semver `1.3.111 > 1.1.22` 可正常升级）。需把 `xuangene/RELEASE.md` 的「从 v2.0.0 起」改为「与 agentsbb tag 同号」；若老板坚持 xuangene 必须 2.0.0，则 agentsbb 同步跳 `agentsbb-v2.0.0`，两侧一起开新大版本，不能只升一侧。
+   - 验收：**仅装 agentsbb CLI 的机器设 `AGENTSBB_RC_HUB=1` 能拉起 `agentsbb-rc-hub` 并找到 bridge**（`resolveHubPath` / `resolveBridgePath` 只靠同目录/PATH/env，不依赖 xuangene 目录）；发布说明写清查找顺序与 `AGENTSBB_RC_HUB_PATH` / `AGENTSBB_BRIDGE_PATH`。S4 启用开关前此资产必须齐。状态：已指派小m 实施（小斯评审），要求见 §5。同 tag 同发/同版本只是发布建议（便于验证、避免旧 sidecar 混跑），**不是**两产品共用同一 hub 的协议前提（真实前提见 §2.5）。
+4. **版本策略**：以 `agentsbb tag agentsbb-vX.Y.Z` 为两产品唯一版本号，xuangene 版本 = 同号 X.Y.Z（当前 1.3.x；xuangene updater semver `1.3.111 > 1.1.22` 可正常升级）。需把 `xuangene/RELEASE.md` 的「从 v2.0.0 起」改为「与 agentsbb tag 同号」；若老板坚持 xuangene 必须 2.0.0，则 agentsbb 同步跳 `agentsbb-v2.0.0`，两侧一起开新大版本，不能只升一侧。**同号发布是发布策略，不是共用 hub 的前提**（见 §2.5）。
 5. **main 直推**：对 main 开启分支保护（`0acd483` 这类直推不应再进发布）。建议规则见 §6。
+
+### 2.5 共用 rc-hub 前提（不以两侧版本号相同为前提）
+
+- 两产品共用同一 hub 的真实前提只有三条：
+  1. **同机 + 同 OS 用户 + 同账号**（`accountKey = sha256(appKey + 0x00 + userId)` → 同一 hub 目录）；
+  2. **双方都走 hub 路径**（agentsbb `AGENTSBB_RC_HUB=1`、xuangene `XUANGENE_RC_HUB=1`，GA 后默认 1；旧 agentsbb 或开关为 0 仍走各自旧 sidecar → 才会多连接）；
+  3. **`protocolVersion` 兼容**（当前 v1 必须相等；`hubVersion` 仅展示，不参与比较）。
+- 所以 xuangene 2.0.0 与 agentsbb 1.3.x（含 hub 且开关开）可以 attach 同一个 hub；运行中的 hub 是「先启动者」自带的 `agentsbb-rc-hub`，后者只是客户端。
+- 只有未来 `protocolVersion` 主版本升级才不兼容：旧客户端 attach 会 `protocol_mismatch`（xuangene 降级轮询 / agentsbb 报错回退）；v1 内只做向后兼容增量字段。
+- 「同 tag 升级」只是发布建议（便于验证、避免旧 sidecar 混跑），不是协议/共用前提。
 
 ## 3. 正式发布流程（CI，唯一多平台渠道）
 
@@ -91,7 +101,7 @@ xuangene 归档（未 `-SkipXuangene` 时）：调用 `xuangene/scripts/kf_packa
 |---|---|---|
 | 设置仓库 variable `XUANGENE_RELEASE_BASE=https://www.xuangene.com/api/kf/cli/releases`（非 secret；先验 `v1.1.22/checksums.txt` 200） | 发布负责人/用户 | 待办 |
 | `xuangene-release.yml` test job 与 `xuangene-ci.yml` 对齐（`pkg/agent` `-p 2 -parallel 2`） | 小丁（小斯评审） | 已发起 |
-| `xuangene/RELEASE.md` 版本口径改「与 agentsbb tag 同号」 | xuangene owner（随上条 PR 或单独） | 待办 |
+| `xuangene/RELEASE.md` 版本口径改「与 agentsbb tag 同号」+ 共用 hub 前提口径（§2.5，不以版本号相同为前提） | xuangene owner（随上条 PR 或单独） | 待办 |
 | `agentsbb-release.yml` 追加 4 平台 `agentsbb-rc-hub-<os>-<arch>`（+ 必要时 `agentsbb-rongcloud-bridge-<os>-<arch>`）与 SHA256SUMS；release notes 写查找顺序与 `AGENTSBB_RC_HUB_PATH`/`AGENTSBB_BRIDGE_PATH` | 小m（小斯评审） | 待办（S4 启用 `AGENTSBB_RC_HUB=1` 前必须；验收：仅装 agentsbb CLI 设 `AGENTSBB_RC_HUB=1` 能拉起 hub+bridge） |
 | 修完 workflow 后打新 tag `agentsbb-v1.3.111` → 发布机 `-Publish` xuangene 归档 | 发布负责人 | 待办（不补跑 1.3.109/1.110） |
 | 开启 main 分支保护 | 仓库管理员/用户 | 待办 |

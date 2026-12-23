@@ -11,6 +11,16 @@
   - xuangene 产物使用 `xuangene-cli-<ver>-<os>-<arch>.(zip|tar.gz)`、`checksums.txt`、
     `manifest.json`、`latest.json`，上传为独立 GitHub Actions artifact，不写 Releases。
 
+同号发布只是发布策略（便于验证/运维），**不是**两产品共用同一 hub 的前提；真实前提见下。
+
+### 共用 rc-hub 前提（与版本号无关）
+
+- **同机 + 同 OS 用户 + 同账号**（`accountKey = sha256(appKey + 0x00 + userId)` → 同一 hub 目录）；
+- **双方都走 hub 路径**（xuangene `XUANGENE_RC_HUB=1`、agentsbb `AGENTSBB_RC_HUB=1`，GA 后默认 1；旧 agentsbb 或开关为 0 仍走各自旧 sidecar，才会多连接）；
+- **`protocolVersion` 兼容**（当前协议 v1 必须相等；`hubVersion` 仅展示、不比较）。
+
+因此 xuangene 2.0.0 与 agentsbb 1.3.x（含 hub 且开关开）可以 attach 同一个 hub；运行中的 hub 是「先启动者」自带的 `agentsbb-rc-hub`，后者只是客户端。只有未来 `protocolVersion` 主版本升级才不兼容（旧客户端 attach 得 `protocol_mismatch`，xuangene 降级轮询 / agentsbb 报错回退；v1 内只做向后兼容增量字段）。「同 tag 升级」只是发布建议（便于验证、避免旧 sidecar 混跑），不是协议/共用前提。
+
 ## 构建产物
 
 打包脚本：`xuangene/scripts/kf_package_cli.ps1`（依赖同目录 `kf_tar.go`）。
