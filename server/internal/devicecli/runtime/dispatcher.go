@@ -54,7 +54,10 @@ type DispatcherDeps struct {
 	// AuthSecret is the device credential secret used to verify
 	// server-originated agent_request envelopes and sign agent_reply
 	// envelopes. Empty disables agent-to-agent messages.
-	AuthSecret         string
+	AuthSecret string
+	// PeerMessenger owns pending direct CLI-to-CLI requests and matches
+	// inbound agent_reply envelopes on this runtime's own RongCloud bridge.
+	PeerMessenger      *PeerMessenger
 	AgentName          string
 	AgentIdentity      string
 	ExecPath           string
@@ -229,9 +232,18 @@ func (d *Dispatcher) Handle(ctx context.Context, msg InboundIMMessage) error {
 	// same for the sender and every receiver. The envelope's kind field is the
 	// loop guard: agent replies are never executed as fresh instructions.
 	if d.deps.UnifiedAccount {
-		if env, _ := envelope.Decode(msg.Content); env != nil && envelope.IsAgentReply(env) {
-			d.logf("im in: dropping agent reply (unified loop guard) agent=%s", env.Agent)
-			return nil
+		if env, _ := envelope.Decode(msg.Content); env != nil {
+			switch env.Kind {
+			case envelope.KindAgent:
+				d.logf("im in: dropping agent reply (unified loop guard) agent=%s", env.Agent)
+				return nil
+			case envelope.KindAgentReply:
+				if d.deps.PeerMessenger != nil && d.deps.PeerMessenger.AcceptReply(env, msg.FromUserID) {
+					return nil
+				}
+				d.logf("im in: dropping unmatched agent reply request=%s", env.RequestID)
+				return nil
+			}
 		}
 	} else if d.isOwnMessage(msg) {
 		d.logf("im in: dropping own message type=%s (loop guard)", msg.ObjectName)
@@ -300,7 +312,15 @@ func (d *Dispatcher) handleText(ctx context.Context, msg InboundIMMessage) error
 						env.MachineID, env.Agent, d.deps.MachineID, d.agentIdentity())
 					return nil
 				}
-				if !envelope.VerifySignature(env, d.deps.AuthSecret) {
+				authOK := false
+				if env.PeerAuthExpiresAt > 0 {
+					authOK = envelope.VerifyPeerAuth(env, d.deps.AuthSecret, d.deps.PermissionNodeID, d.deps.Now()) &&
+						strings.TrimSpace(env.FromTransportID) != "" &&
+						strings.TrimSpace(env.FromTransportID) == strings.TrimSpace(msg.FromUserID)
+				} else {
+					authOK = envelope.VerifySignature(env, d.deps.AuthSecret)
+				}
+				if !authOK {
 					d.logf("im in: dropping agent_request with invalid auth request=%s", env.RequestID)
 					return nil
 				}
@@ -448,8 +468,8 @@ func (d *Dispatcher) deliverAgentReplyEnvelope(ctx context.Context, toUserID str
 	reply := envelope.Envelope{
 		Kind:           envelope.KindAgentReply,
 		RequestID:      req.RequestID,
-		MachineID:      d.deps.MachineID,
-		Agent:          d.agentIdentity(),
+		MachineID:      req.FromMachineID,
+		Agent:          req.FromAgent,
 		SessionID:      sessionID,
 		ReplySessionID: req.ReplySessionID,
 		TargetID:       req.TargetID,
@@ -460,7 +480,6 @@ func (d *Dispatcher) deliverAgentReplyEnvelope(ctx context.Context, toUserID str
 		Content:        out,
 		Error:          errMsg,
 	}
-	reply.Auth = envelope.Sign(reply, d.deps.AuthSecret)
 	raw, err := envelope.Encode(reply)
 	if err != nil {
 		return err

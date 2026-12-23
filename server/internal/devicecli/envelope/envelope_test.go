@@ -3,6 +3,7 @@ package envelope
 import (
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 func TestRoundTrip(t *testing.T) {
@@ -127,5 +128,25 @@ func TestAgentMessageSignatureVectorSharedWithServer(t *testing.T) {
 	const want = "a744dae6fddf54bfac71093ebbaae0ddf8acdbea315a7a190fa522a41a8e23fa"
 	if got := Sign(e, "secret-1"); got != want {
 		t.Fatalf("signature = %s, want %s (must match server AgentMessageSigningString)", got, want)
+	}
+}
+
+func TestPeerAuthSignatureVectorSharedWithServer(t *testing.T) {
+	const want = "6363569a06bf26989a1b433aa2b90d19df9763f8edd1f6c1e6804921fcfc5860"
+	if got := SignPeerAuth("secret-1", "node-src", "node-dst", "owner-cui", 1893456000); got != want {
+		t.Fatalf("peer auth signature = %s, want %s", got, want)
+	}
+	e := Envelope{
+		Kind: KindAgentRequest, FromNodeID: "node-src", FromTransportID: "owner-cui",
+		Auth: want, PeerAuthExpiresAt: 1893456000,
+	}
+	if !VerifyPeerAuth(&e, "secret-1", "node-dst", time.Unix(1893456000-60, 0)) {
+		t.Fatal("valid peer auth token rejected")
+	}
+	if VerifyPeerAuth(&e, "secret-1", "other-node", time.Unix(1893456000-60, 0)) {
+		t.Fatal("peer auth token accepted for another target node")
+	}
+	if VerifyPeerAuth(&e, "secret-1", "node-dst", time.Unix(1893456000+61, 0)) {
+		t.Fatal("expired peer auth token accepted")
 	}
 }

@@ -1,22 +1,29 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	deviceapi "github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/api"
+	devruntime "github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/runtime"
+	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/state"
 )
 
 // newMessageCommand exposes synchronous agent-to-agent messaging. A bound
-// agent can call it from inside its turn (the child process inherits its
-// device credential via AGENTSBB_AGENT_CREDS), and the server brokers the
-// request to the target agent's machine over RongCloud. The command returns
-// once the target agent replies, so the reply lands inside the caller's
-// current turn and session.
+// agent calls it from inside its turn. The command hands the request to this
+// agent's already-running `agentsbb run --agent` runtime over a loopback-only
+// IPC endpoint; that runtime resolves a lightweight route from the server and
+// sends/receives the actual agent_request/agent_reply envelopes directly over
+// its existing RongCloud connection (no server relay).
 func newMessageCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "message",
@@ -27,7 +34,7 @@ func newMessageCommand() *cobra.Command {
 	var timeout time.Duration
 	send := &cobra.Command{
 		Use:           "send [content]",
-		Short:         "Send a message to another agent (--to <nodeId|agentTargetId>) and wait for the reply",
+		Short:         "Send a message directly to another agent (--to <nodeId|agentTargetId>) and wait for the reply",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -49,57 +56,69 @@ func newMessageCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if creds == nil {
-				return errors.New("no credentials; run agentsbb register or pair first")
+			if creds == nil || strings.TrimSpace(creds.NodeID) == "" {
+				return errors.New("no agent credentials; run agentsbb pair/register and start this agent first")
 			}
-			if creds.CredentialID == "" || creds.DeviceSecret == "" {
-				return errors.New("no machine device credential; run agentsbb pair on this device first")
+			statePath := devruntime.PeerIPCStatePath(state.StateHome(), creds.NodeID)
+			rawState, err := os.ReadFile(statePath)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("agent runtime for %s is not running (missing %s); start agentsbb first", creds.NodeID, statePath)
+				}
+				return fmt.Errorf("read agent runtime IPC state: %w", err)
 			}
-			api := deviceapi.New(normalizeServer(creds.ServerURL))
+			var ipc devruntime.PeerIPCState
+			if err := json.Unmarshal(rawState, &ipc); err != nil || ipc.Port <= 0 || strings.TrimSpace(ipc.Token) == "" {
+				return fmt.Errorf("agent runtime IPC state is invalid; restart agentsbb")
+			}
 			timeoutSeconds := int(timeout.Seconds())
 			if timeoutSeconds < 1 {
 				timeoutSeconds = 1
 			}
-			started, err := api.SendAgentMessage(cmd.Context(), deviceapi.AgentMessageSendParams{
-				NodeID: creds.NodeID, CredentialID: creds.CredentialID, Secret: creds.DeviceSecret,
-				To: to, SessionID: strings.TrimSpace(sessionID), ReplySessionID: strings.TrimSpace(replySessionID),
-				Content: content, TimeoutSeconds: timeoutSeconds,
+			payload, err := json.Marshal(map[string]interface{}{
+				"to": to, "sessionId": strings.TrimSpace(sessionID),
+				"replySessionId": strings.TrimSpace(replySessionID),
+				"content":        content, "timeoutSeconds": timeoutSeconds,
 			})
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "agent message queued: requestId=%s target=%s\n", started.RequestID, to)
-			if timeout < time.Second {
-				timeout = time.Second
+			callCtx, cancel := context.WithTimeout(cmd.Context(), timeout+5*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(callCtx, http.MethodPost,
+				fmt.Sprintf("http://127.0.0.1:%d/send", ipc.Port), bytes.NewReader(payload))
+			if err != nil {
+				return err
 			}
-			deadline := time.Now().Add(timeout)
-			ticker := time.NewTicker(400 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				if time.Now().After(deadline) {
-					return fmt.Errorf("agent message %s timed out waiting for %s", started.RequestID, to)
-				}
-				status, err := api.GetAgentMessage(cmd.Context(), creds.NodeID, creds.CredentialID, creds.DeviceSecret, started.RequestID)
-				if err != nil {
-					return err
-				}
-				switch status.Status {
-				case "completed":
-					fmt.Fprintln(cmd.OutOrStdout(), status.Reply)
-					return nil
-				case "failed", "timeout", "cancelled":
-					msg := strings.TrimSpace(status.Error)
-					if msg == "" {
-						msg = status.Status
-					}
-					return fmt.Errorf("agent message %s failed: %s", started.RequestID, msg)
-				}
-				select {
-				case <-cmd.Context().Done():
-					return cmd.Context().Err()
-				case <-ticker.C:
-				}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+ipc.Token)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return fmt.Errorf("contact local agent runtime: %w", err)
 			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+			if err != nil {
+				return err
+			}
+			var out struct {
+				Reply              string `json:"reply"`
+				ReplySessionID     string `json:"replySessionId"`
+				ResponderSessionID string `json:"responderSessionId"`
+				Error              string `json:"error"`
+			}
+			_ = json.Unmarshal(body, &out)
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				if out.Error != "" {
+					return fmt.Errorf("agent message failed: %s", out.Error)
+				}
+				return fmt.Errorf("agent message failed: HTTP %d", resp.StatusCode)
+			}
+			if out.Error != "" {
+				return fmt.Errorf("agent message failed: %s", out.Error)
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), out.Reply)
+			return nil
 		},
 	}
 	send.Flags().StringVar(&to, "to", "", "target agent node id or virtual agent target id")

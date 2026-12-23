@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/agentrun"
 	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/envelope"
@@ -21,6 +22,7 @@ func newUnifiedHarness(t *testing.T) *dispatcherHarness {
 	deps.MachineID = "machine-1"
 	deps.AgentName = "codex"
 	deps.AgentIdentity = "codex"
+	deps.PermissionNodeID = "node-target"
 	deps.SelfUserID = "shared-user"
 	h.dispatch = NewDispatcher(deps)
 	return h
@@ -200,19 +202,22 @@ func TestUnifiedAccountExplicitSessionMismatchFails(t *testing.T) {
 
 func signedAgentRequest(t *testing.T, machineID, agent, fromMachine, fromAgent, sessionID, replySessionID, content, secret string) InboundIMMessage {
 	t.Helper()
+	expiresAt := time.Now().Add(5 * time.Minute).Unix()
 	req := envelope.Envelope{
 		Kind: envelope.KindAgentRequest, RequestID: "req-agent-1", MachineID: machineID, Agent: agent,
 		SessionID: sessionID, ReplySessionID: replySessionID,
 		FromMachineID: fromMachine, FromAgent: fromAgent, FromTargetID: "opencode_3300776275",
-		TargetID: "shared-user", Content: content,
+		FromNodeID: "node-source", FromTransportID: "source-transport",
+		Auth:              envelope.SignPeerAuth(secret, "node-source", "node-target", "source-transport", expiresAt),
+		PeerAuthExpiresAt: expiresAt,
+		TargetID:          "shared-user", Content: content,
 	}
-	req.Auth = envelope.Sign(req, secret)
 	raw, err := envelope.Encode(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return InboundIMMessage{
-		ObjectName: "RC:TxtMsg", FromUserID: "system-node", TargetID: "shared-user",
+		ObjectName: "RC:TxtMsg", FromUserID: "source-transport", TargetID: "shared-user",
 		ConversationType: 1, Content: raw, MessageUID: "uid-agent-req",
 	}
 }
@@ -251,8 +256,8 @@ func TestUnifiedAccountAgentRequestExecutesAndRepliesWithSignedEnvelope(t *testi
 		t.Fatalf("resume session = %q, want codex-session-1", seenResume)
 	}
 	item := h.lastSent(t)
-	if item.To != "system-node" || item.ObjectName != "RC:TxtMsg" {
-		t.Fatalf("reply transport = %+v, want RC:TxtMsg to system-node", item)
+	if item.To != "source-transport" || item.ObjectName != "RC:TxtMsg" {
+		t.Fatalf("reply transport = %+v, want direct RC:TxtMsg to source-transport", item)
 	}
 	reply, err := envelope.Decode(item.Content)
 	if err != nil || reply == nil {
@@ -261,11 +266,11 @@ func TestUnifiedAccountAgentRequestExecutesAndRepliesWithSignedEnvelope(t *testi
 	if reply.Kind != envelope.KindAgentReply || reply.RequestID != "req-agent-1" || reply.SessionID != "codex-session-1" || reply.ReplySessionID != "opencode-session-9" {
 		t.Fatalf("reply envelope = %+v", reply)
 	}
+	if reply.MachineID != "machine-2" || reply.Agent != "opencode" || reply.FromMachineID != "machine-1" || reply.FromAgent != "codex" {
+		t.Fatalf("reply addressing = %+v", reply)
+	}
 	if reply.Content != "pong from codex" || reply.Error != "" {
 		t.Fatalf("reply content/error = %q/%q", reply.Content, reply.Error)
-	}
-	if !envelope.VerifySignature(reply, secret) {
-		t.Fatal("agent_reply signature does not verify with the target device secret")
 	}
 }
 
@@ -303,8 +308,5 @@ func TestUnifiedAccountAgentRequestFailureRepliesError(t *testing.T) {
 	}
 	if reply.Kind != envelope.KindAgentReply || reply.Error == "" || reply.ReplySessionID != "opencode-session-9" {
 		t.Fatalf("failure reply envelope = %+v", reply)
-	}
-	if !envelope.VerifySignature(reply, secret) {
-		t.Fatal("failure reply signature does not verify")
 	}
 }

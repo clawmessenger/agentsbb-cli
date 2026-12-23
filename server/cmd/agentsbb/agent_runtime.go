@@ -213,6 +213,26 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 		bridge: bridge, selfUserID: selfUserID, inbound: make(chan devruntime.InboundIMMessage, 128),
 	}
 	go transport.pump()
+	peerMessenger := devruntime.NewPeerMessenger(devruntime.PeerMessengerDeps{
+		Send: func(ctx context.Context, toUserID, content string) error {
+			return bridge.SendPrivate(ctx, toUserID, "RC:TxtMsg", content)
+		},
+		LookupRoute: func(ctx context.Context, to string) (devruntime.PeerRoute, error) {
+			r, err := api.ResolveAgentMessageRoute(ctx, creds.NodeID, creds.CredentialID, creds.DeviceSecret, to)
+			if err != nil {
+				return devruntime.PeerRoute{}, err
+			}
+			return devruntime.PeerRoute{
+				NodeID: r.Target.NodeID, MachineID: r.Target.MachineID, Agent: r.Target.Agent,
+				VirtualTargetID: r.Target.VirtualTargetID, TransportTargetID: r.Target.TransportTargetID,
+				UnifiedAccount: r.Target.UnifiedAccount,
+				PeerAuth:       r.PeerAuth, PeerAuthExpiresAt: r.PeerAuthExpiresAt,
+			}, nil
+		},
+		AuthSecret: creds.DeviceSecret, AgentNodeID: creds.NodeID, MachineID: creds.MachineID,
+		AgentIdentity: identity, AgentTargetID: creds.AgentTargetID, TransportUserID: selfUserID,
+		Logf: logf,
+	})
 	dispatcher := devruntime.NewDispatcher(devruntime.DispatcherDeps{
 		Send: func(ctx context.Context, toUserID, objectName, content string) error {
 			return bridge.SendPrivate(ctx, toUserID, objectName, content)
@@ -223,7 +243,8 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 		SelfUserID: selfUserID, NodeID: selfUserID,
 		UnifiedAccount: creds.UnifiedAccount, MachineID: creds.MachineID,
 		AgentTargetID: creds.AgentTargetID,
-		AuthSecret: creds.DeviceSecret,
+		AuthSecret:    creds.DeviceSecret,
+		PeerMessenger: peerMessenger,
 		AgentName:     execAgentName, AgentIdentity: identity,
 		ExecPath: execPath, Cwd: effectiveCwd, RunModel: model,
 		ReviseSourceDir: effectiveCwd,
@@ -297,6 +318,15 @@ func runAgentRuntimeCommand(cmd *cobra.Command, agentName, model, opsSuffix, ops
 		UnifiedAccount: creds.UnifiedAccount, MachineID: creds.MachineID, AgentName: identity,
 		AgentTargetID: creds.AgentTargetID,
 	})
+	ipcNodeID := creds.NodeID
+	if ipcNodeID == "" {
+		ipcNodeID = selfUserID
+	}
+	if cleanupIPC, err := devruntime.StartPeerIPC(appCtx, state.StateHome(), ipcNodeID, peerMessenger, logf); err != nil {
+		logf("agent message ipc disabled: %v", err)
+	} else {
+		defer cleanupIPC()
+	}
 
 	heartbeatDone := make(chan struct{})
 	go func() {

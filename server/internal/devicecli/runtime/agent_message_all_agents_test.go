@@ -54,7 +54,7 @@ func TestEveryAgentPlatformHandlesAgentRequestGenerically(t *testing.T) {
 				t.Fatalf("resume session = %q, want %q", seenResume, sessionID)
 			}
 			item := h.lastSent(t)
-			if item.To != "system-node" || item.ObjectName != "RC:TxtMsg" {
+			if item.To != "source-transport" || item.ObjectName != "RC:TxtMsg" {
 				t.Fatalf("reply transport = %+v", item)
 			}
 			reply, err := envelope.Decode(item.Content)
@@ -62,12 +62,9 @@ func TestEveryAgentPlatformHandlesAgentRequestGenerically(t *testing.T) {
 				t.Fatalf("decode reply: %v, %v", reply, err)
 			}
 			if reply.Kind != envelope.KindAgentReply || reply.RequestID != "req-agent-1" ||
-				reply.ReplySessionID != "opencode-sess" || reply.Agent != name ||
+				reply.ReplySessionID != "opencode-sess" || reply.FromAgent != name || reply.Agent != "opencode" ||
 				reply.Content != "reply from "+name || reply.Error != "" {
 				t.Fatalf("reply envelope = %+v", reply)
-			}
-			if !envelope.VerifySignature(reply, secret) {
-				t.Fatal("reply signature did not verify")
 			}
 		})
 	}

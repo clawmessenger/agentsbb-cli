@@ -124,8 +124,16 @@ func (l *Loop) HandleMessage(ctx context.Context, msg InboundIMMessage) {
 	if l.opts.UnifiedAccount {
 		env, _ := envelope.Decode(msg.Content)
 		if env != nil {
-			if envelope.IsAgentReply(env) {
+			if env.Kind == envelope.KindAgent {
 				l.logf("im in: dropping agent reply (unified loop guard) agent=%s", env.Agent)
+				return
+			}
+			// Direct agent_reply envelopes are matched against this runtime's
+			// pending peer requests by the dispatcher; only their recipient
+			// routing is filtered here.
+			if env.Kind == envelope.KindAgentReply && (env.MachineID != "" || env.Agent != "") &&
+				!envelope.AddressedToTarget(env, l.opts.MachineID, l.opts.AgentName) {
+				l.logf("im in: dropping agent reply addressed to machine=%s agent=%s", env.MachineID, env.Agent)
 				return
 			}
 			if (env.Kind == envelope.KindUser || env.Kind == envelope.KindAgentRequest) &&

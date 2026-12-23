@@ -6,38 +6,42 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
+
+	devruntime "github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/runtime"
 )
 
-func TestMessageSendCommandPollsReply(t *testing.T) {
-	var polls atomic.Int32
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/claw/agent-messages", func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]interface{}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatalf("decode send body: %v", err)
+func TestMessageSendCommandUsesLocalRuntimeIPC(t *testing.T) {
+	tempHome := t.TempDir()
+	var gotAuth string
+	var gotBody map[string]interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Fatalf("decode body: %v", err)
 		}
-		if body["to"] != "codex_123" || body["sessionId"] != "codex-s1" || body["replySessionId"] != "opencode-s1" || body["content"] != "ping" {
-			t.Fatalf("send body = %+v", body)
-		}
-		if body["nodeId"] != "node-opencode" || body["credentialId"] != "cred-1" || body["secret"] != "sec-1" {
-			t.Fatalf("device credential fields = %+v", body)
-		}
-		_, _ = w.Write([]byte(`{"code":200,"data":{"requestId":"amsg_1","status":"pending"}}`))
-	})
-	mux.HandleFunc("/api/claw/agent-messages/status", func(w http.ResponseWriter, r *http.Request) {
-		if polls.Add(1) == 1 {
-			_, _ = w.Write([]byte(`{"code":200,"data":{"requestId":"amsg_1","status":"pending"}}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"code":200,"data":{"requestId":"amsg_1","status":"completed","reply":"pong from codex","replySessionId":"opencode-s1","responderSessionId":"codex-s2"}}`))
-	})
-	srv := httptest.NewServer(mux)
+		_, _ = w.Write([]byte(`{"reply":"pong from codex","replySessionId":"opencode-s1","responderSessionId":"codex-s2"}`))
+	}))
 	defer srv.Close()
-	creds := `{"nodeId":"node-opencode","credentialId":"cred-1","deviceSecret":"sec-1","serverUrl":"` + srv.URL + `"}`
-	t.Setenv("AGENTSBB_AGENT_CREDS", creds)
+	parsed, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(parsed.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	statePath := devruntime.PeerIPCStatePath(tempHome, "node-opencode")
+	state, _ := json.Marshal(devruntime.PeerIPCState{Port: port, Token: "ipc-token", PID: os.Getpid()})
+	if err := os.WriteFile(statePath, state, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTSBB_HOME", tempHome)
+	t.Setenv("AGENTSBB_AGENT_CREDS", `{"nodeId":"node-opencode","serverUrl":"http://127.0.0.1:1"}`)
 
 	cmd := newMessageCommand()
 	cmd.SetContext(context.Background())
@@ -51,7 +55,23 @@ func TestMessageSendCommandPollsReply(t *testing.T) {
 	if got := strings.TrimSpace(out.String()); got != "pong from codex" {
 		t.Fatalf("stdout = %q, want pong from codex", got)
 	}
-	if polls.Load() < 2 {
-		t.Fatalf("status polls = %d, want at least 2", polls.Load())
+	if gotAuth != "Bearer ipc-token" {
+		t.Fatalf("authorization = %q", gotAuth)
+	}
+	if gotBody["to"] != "codex_123" || gotBody["sessionId"] != "codex-s1" || gotBody["replySessionId"] != "opencode-s1" || gotBody["content"] != "ping" {
+		t.Fatalf("local ipc body = %+v", gotBody)
+	}
+}
+
+func TestMessageSendCommandFailsWhenRuntimeMissing(t *testing.T) {
+	t.Setenv("AGENTSBB_HOME", t.TempDir())
+	t.Setenv("AGENTSBB_AGENT_CREDS", `{"nodeId":"node-opencode","serverUrl":"http://127.0.0.1:1"}`)
+	cmd := newMessageCommand()
+	cmd.SetContext(context.Background())
+	cmd.SetArgs([]string{"send", "--to", "codex_123", "--text", "ping"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "agent runtime") {
+		t.Fatalf("missing runtime error = %v", err)
 	}
 }

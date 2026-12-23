@@ -1,63 +1,67 @@
-# Agent-to-agent messaging (synchronous request/reply)
+# Direct CLI-to-CLI agent messaging
 
-Two bound agents on different machines / owners can talk directly through a
-server-brokered request/reply:
+Agent-to-agent requests/replies are sent directly over each runtime's existing
+RongCloud connection. The server is only used for a lightweight directory and
+authorization lookup; message content never passes through or is stored by the
+server.
 
-1. The caller agent (e.g. `opencode` under user A) runs the CLI command from
-   inside its turn. The supervised child process already carries its own
-   `AGENTSBB_AGENT_CREDS` (node id, device credential, machine id).
+1. Inside its turn, the caller agent (e.g. `opencode`) runs:
 
    ```bash
    agentsbb message send \
      --to <target nodeId or agentTargetId> \
      --session-id <target agent session to resume, optional> \
-     --reply-session-id <caller session, optional metadata> \
+     --reply-session-id <caller session, optional> \
      --text "..."
    ```
 
-2. `POST /api/claw/agent-messages` authenticates the caller device credential,
-   resolves the target agent route (`rongcloud_node` + shared owner account in
-   unified-account mode), checks authorization (same owner, target
-   `allow_private`, or an approved `im_friend_request` sharing the target
-   node), and sends a signed `agent_request` `RC:TxtMsg` envelope as the system
-   node to the target owner's shared RongCloud account.
-3. The target agent's CLI verifies the HMAC (target device secret), bypasses
-   the human private-chat gate, resumes `sessionId` strictly, runs its turn and
-   replies with a signed `agent_reply` envelope back to the system node.
-4. The server webhook (`AgentMessageBroker.Accept`) matches `requestId`,
-   verifies the sender transport and signature, and settles the pending record.
-   The caller's polling loop (`POST /api/claw/agent-messages/status`) receives
-   the reply text and the responder's actual session id; the CLI prints it as
-   the command output, so it stays inside the caller's current turn/session.
+2. The command hands the request over loopback IPC to the caller's already
+   running `agentsbb run --agent` process (`~/.agentsbb/agent-msg-<nodeId>.json`,
+   127.0.0.1 + random bearer token).
+3. That runtime calls `POST /api/claw/agent-messages/route` once (cached for a
+   short window) to resolve the target agent's shared RongCloud account,
+   `machineId`, `agent`, `agentTargetId`, and a 10-minute peer-auth token signed
+   with the target device secret. The request body carries no message content.
+4. The runtime sends a signed `agent_request` `RC:TxtMsg` directly to the target
+   owner's shared RongCloud account. The target runtime verifies the peer-auth
+   token locally with its own device secret, checks `FromTransportID` matches
+   the RongCloud sender account, resumes `sessionId` strictly, runs its turn,
+   and sends `agent_reply` directly back to the source owner's shared account.
+5. The source runtime matches the reply by `requestId`, expected sender account,
+   and responder `machineId/agent`; the local IPC returns it to the CLI command,
+   which prints it into the caller's current turn/session.
 
-Envelope fields added on top of the unified-account envelope:
+Envelope fields (unified-account envelope plus direct peer fields):
 
 | field | meaning |
 |---|---|
-| `kind` | `agent_request` (server to target) or `agent_reply` (target to server) |
-| `requestId` | server-generated correlation id (`amsg_...`) |
-| `sessionId` | target agent provider session to resume; on reply, the actual responder session |
-| `replySessionId` | caller session id echoed unchanged for attribution |
-| `fromMachineId` / `fromAgent` / `fromTargetId` | requester identity for prompt attribution |
-| `auth` | HMAC-SHA256 over the canonical signing string with the device credential secret |
-| `error` | non-empty on a failed target turn; settled as a failed request |
+| `kind` | `agent_request` or `agent_reply` |
+| `requestId` | caller-generated correlation id (`amsg_...`) |
+| `machineId` / `agent` | recipient agent route; on reply, the original caller route |
+| `sessionId` | target provider session to resume; on reply, responder's actual session |
+| `replySessionId` | caller session id echoed unchanged |
+| `fromMachineId` / `fromAgent` / `fromTargetId` | sender agent identity |
+| `fromNodeId` / `fromTransportId` | sender business node id and RongCloud transport account |
+| `auth` | short-lived peer-auth HMAC signed by server with target device secret |
+| `peerAuthExpiresAt` | peer-auth expiry (Unix seconds) |
+| `error` | non-empty on failed target turn |
 
-The signature canonical string is `kind`, `requestId`, `machineId`, `agent`,
-`sessionId`, `replySessionId`, `fromMachineId`, `fromAgent`, `fromTargetId`,
-`targetId`, `agentTargetId`, `content`, `error` joined by `\n` (see
-`agentsbb-cli/server/internal/devicecli/envelope.SigningString` and
-`agentsbb/server/internal/integrations/rongcloud/agent_message_protocol.go`'s
-`AgentMessageSigningString`).
+Peer auth canonical string: `peer_auth`, `sourceNodeId`, `targetNodeId`,
+`sourceTransportId`, `expiresAt` joined by `\n` and HMAC-SHA256 with the target
+device credential secret. Implementations: `envelope.SignPeerAuth` in the CLI
+and `rongcloud.SignAgentPeerAuth` on the server.
 
-Requirements: the target agent must be in unified-account mode (the default,
-`CLAW_UNIFIED_ACCOUNT=1`), both devices must have active device credentials,
-and cross-user calls need owner authorization as described in step 2.
+Web display/history: in unified-account mode both agents send from/to their
+owners' shared RongCloud accounts, so the direct P2P messages are delivered to
+both owners' Web clients and persisted by RongCloud like normal private
+messages. `agentsbb-web` maps `agent_request`/`agent_reply` to a labelled text
+bubble (`「fromAgent → toAgent」content`) in the shared user conversation, and
+the normal RongCloud history loader shows past exchanges without any server
+table.
 
-Platform coverage: the broker, envelope, dispatcher and CLI command contain no
-per-agent branch or whitelist. All 27 supported platforms (the 25 entries in
-`agents.KnownAgentCLIs` plus the virtual `superwagie` and `ops` runtimes) enter
-the same `Dispatcher` path; `TestEveryAgentPlatformHandlesAgentRequestGenerically`
-exercises all 27 names. `sessionId` is passed through each runtime's existing
-resume mechanism where the platform supports native resumption; platforms
-without native resume still complete request/reply turns with the logical
-session id echoed back.
+Requirements: both source and target agents must be in unified-account mode
+(`CLAW_UNIFIED_ACCOUNT=1`, default), the source agent's runtime must be running
+(the IPC file exists), and cross-user calls need same owner, target
+`allow_private`, or an approved `im_friend_request`. All 27 supported agent
+platforms use the same runtime path; `TestEveryAgentPlatformHandlesAgentRequestGenerically`
+covers them.

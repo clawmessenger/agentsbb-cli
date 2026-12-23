@@ -28,7 +28,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -52,17 +54,23 @@ type Envelope struct {
 	AgentTargetID string `json:"agentTargetId,omitempty"`
 	Content       string `json:"content"`
 	// Agent-to-agent routing (see runtime.dispatcher deliverAgentReplyEnvelope).
-	RequestID      string `json:"requestId,omitempty"`
-	ReplySessionID string `json:"replySessionId,omitempty"`
-	FromMachineID  string `json:"fromMachineId,omitempty"`
-	FromAgent      string `json:"fromAgent,omitempty"`
-	FromTargetID   string `json:"fromTargetId,omitempty"`
+	RequestID       string `json:"requestId,omitempty"`
+	ReplySessionID  string `json:"replySessionId,omitempty"`
+	FromMachineID   string `json:"fromMachineId,omitempty"`
+	FromAgent       string `json:"fromAgent,omitempty"`
+	FromTargetID    string `json:"fromTargetId,omitempty"`
+	FromNodeID      string `json:"fromNodeId,omitempty"`
+	FromTransportID string `json:"fromTransportId,omitempty"`
 	// Auth is an HMAC-SHA256 over SigningString() using the target device
 	// credential secret. It authenticates server-originated agent_request
 	// envelopes (which bypass the human private-chat gate) and lets the server
 	// verify agent_reply envelopes sent by devices.
-	Auth  string `json:"auth,omitempty"`
-	Error string `json:"error,omitempty"`
+	Auth string `json:"auth,omitempty"`
+	// PeerAuthExpiresAt is set on direct CLI-to-CLI agent_request envelopes.
+	// In that mode Auth is the short-lived peer capability token signed by the
+	// server with the target device secret (see SignPeerAuth).
+	PeerAuthExpiresAt int64  `json:"peerAuthExpiresAt,omitempty"`
+	Error             string `json:"error,omitempty"`
 	// OpsAgent is kept for backwards compatibility with the legacy private
 	// ops flow. New callers should use Agent + Kind instead.
 	OpsAgent string `json:"opsAgent,omitempty"`
@@ -146,7 +154,7 @@ func AddressedTo(e *Envelope, machineID, agent string) bool {
 // agent_request instructions, which must carry the same recipient routing
 // fields as human user messages.
 func AddressedToTarget(e *Envelope, machineID, agent string) bool {
-	if e == nil || (e.Kind != KindUser && e.Kind != KindAgentRequest) {
+	if e == nil || (e.Kind != KindUser && e.Kind != KindAgentRequest && e.Kind != KindAgentReply) {
 		return false
 	}
 	if e.MachineID == "" || e.Agent == "" {
@@ -181,6 +189,37 @@ func VerifySignature(e *Envelope, secret string) bool {
 		return false
 	}
 	expected := Sign(*e, secret)
+	return hmac.Equal([]byte(expected), []byte(strings.ToLower(strings.TrimSpace(e.Auth))))
+}
+
+// PeerAuthPayload is the canonical capability-token string shared with the
+// server's AgentPeerAuthPayload. The server signs it with the target node's
+// device secret when the source runtime resolves a direct route.
+func PeerAuthPayload(sourceNodeID, targetNodeID, sourceTransportID string, expiresAt int64) string {
+	return strings.Join([]string{
+		"peer_auth", sourceNodeID, targetNodeID, sourceTransportID, strconv.FormatInt(expiresAt, 10),
+	}, "\n")
+}
+
+func SignPeerAuth(secret, sourceNodeID, targetNodeID, sourceTransportID string, expiresAt int64) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(PeerAuthPayload(sourceNodeID, targetNodeID, sourceTransportID, expiresAt)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyPeerAuth validates a direct CLI-to-CLI agent_request capability token
+// against this device's own node id and secret, plus its expiry.
+func VerifyPeerAuth(e *Envelope, secret, targetNodeID string, now time.Time) bool {
+	if e == nil || strings.TrimSpace(secret) == "" || strings.TrimSpace(targetNodeID) == "" {
+		return false
+	}
+	if e.PeerAuthExpiresAt <= 0 || now.Unix() > e.PeerAuthExpiresAt+60 {
+		return false
+	}
+	if strings.TrimSpace(e.FromNodeID) == "" || strings.TrimSpace(e.FromTransportID) == "" {
+		return false
+	}
+	expected := SignPeerAuth(secret, e.FromNodeID, targetNodeID, e.FromTransportID, e.PeerAuthExpiresAt)
 	return hmac.Equal([]byte(expected), []byte(strings.ToLower(strings.TrimSpace(e.Auth))))
 }
 
