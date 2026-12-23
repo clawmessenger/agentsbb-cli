@@ -1,17 +1,16 @@
 # Publishes the unified AgentsBB CLI (Go binary with the RongCloud sidecar
-# embedded) and the matching per-platform rc-hub executable via GitHub
-# Releases.
+# embedded), the matching per-platform rc-hub executable, and the xuangene CLI
+# (璇玑 CLI) in a single GitHub Release.
 #
-# Trigger: pushing a tag named agentsbb-v*.*.* (for example agentsbb-v0.1.0).
+# Trigger: pushing a tag named agentsbb-v*.*.* (for example agentsbb-v2.0.0).
 # This deliberately avoids the main release.yml trigger (v*.*.*) so the CLI can
 # ship independently from the server/web/desktop release train.
-#
-# 过渡期双名单：同一份二进制同时以 agentsbb-*（新）与 clawmessenger-*（旧）两套
-# 资产名上传，SHA256SUMS 一份列全。旧名单的存在意义只有一个：让还没升级的
-# 1.3.x 客户端（自更新里写死了 clawmessenger-* 资产名）还能拉到最后几个版本，
-# 升级后它自己就会接管成 agentsbb。旧 tag 前缀 clawmessenger-v*.*.* 也仍然触发。
-# TODO(rebrand-retire): v1.6.0 随 `clawmessenger` 垫片一起删掉旧前缀触发与
-# 「Legacy asset aliases」步骤。
+# xuangene-release.yml is called as a reusable workflow and contributes its 9
+# flat assets (6 archives + checksums.txt + manifest.json + latest.json) to the
+# same Release; the clawmessenger-v*.*.* trigger is gone, while the legacy
+# clawmessenger-* asset aliases are kept below for pre-rebrand clients.
+# TODO(rebrand-retire): v1.6.0 随 `clawmessenger` 垫片一起删掉「Legacy asset
+# aliases」步骤与 clawmessenger-* 别名。
 #
 # The embedded RongCloud sidecar is a Node SEA executable, so each target still
 # needs its own runner.
@@ -21,8 +20,6 @@ on:
   push:
     tags:
       - "agentsbb-v*.*.*"
-      # TODO(rebrand-retire): 旧 tag 前缀，v1.6.0 删除
-      - "clawmessenger-v*.*.*"
 
 permissions:
   contents: write
@@ -110,13 +107,8 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          # 新旧两种前缀都接受（旧前缀只在过渡期触发）。
           version="${tag#agentsbb-v}"
-          if [[ "$version" == "$tag" ]]; then
-            version="${tag#clawmessenger-v}"
-            echo "::notice::legacy tag prefix '$tag' — publishing as agentsbb $version"
-          fi
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ "$version" == "$tag" || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::tag '$tag' is not agentsbb-v<major>.<minor>.<patch>"
             exit 1
           fi
@@ -220,20 +212,35 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  xuangene:
+    name: xuangene CLI assets
+    if: github.repository == 'clawmessenger/agentsbb-cli'
+    uses: ./.github/workflows/xuangene-release.yml
+
   release:
     name: Create GitHub release
-    needs: build
+    needs: [build, xuangene]
     if: github.repository == 'clawmessenger/agentsbb-cli'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download artifacts
+      # Only final artifacts: the 4 CLI + 4 rc-hub from matrix.artifact
+      # (agentsbb-*) and the 9 flat xuangene files by name; never the
+      # bridge-*/hub-* intermediates from the xuangene build job.
+      - name: Download agentsbb artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: "agentsbb-*"
           path: artifacts
           merge-multiple: true
+
+      - name: Download xuangene release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: xuangene-release-assets
+          path: artifacts
 
       # Windows users get the background-daemon wrapper next to the exe, so the
       # agents can stay online without a foreground console window.
@@ -282,12 +289,76 @@ jobs:
           ls -l
 
       # 一份 SHA256SUMS 列全新旧两套名字（内容相同的两行哈希也相同）。
-      # 显式列出通配符，避免把 SHA256SUMS 自己也算进去。
+      # 显式列出通配符，避免把 SHA256SUMS 自己也算进去；不含 xuangene 资产
+      # （它们用自身的 checksums.txt）。
       - name: Generate checksums
         run: |
           set -euo pipefail
           cd artifacts
           sha256sum agentsbb-* clawmessenger-* | tee SHA256SUMS
+
+      # 公开前校验：30 个资产名精确匹配（agentsbb 10 + legacy 10 + SHA256SUMS
+      # + xuangene 9），SHA256SUMS 20 行且别名成对同哈希，xuangene 清单自洽。
+      - name: Validate asset set
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts
+          VERSION="${GITHUB_REF_NAME#agentsbb-v}"
+          if [[ "${GITHUB_REF_NAME}" != "agentsbb-v${VERSION}" || ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag '${GITHUB_REF_NAME}' is not agentsbb-v<major>.<minor>.<patch>"
+            exit 1
+          fi
+          expected="$RUNNER_TEMP/expected-assets.txt"
+          : > "$expected"
+          for base in \
+            windows-x64.exe linux-x64 linux-arm64 darwin-arm64 \
+            rc-hub-windows-x64.exe rc-hub-linux-x64 rc-hub-linux-arm64 rc-hub-darwin-arm64 \
+            windows-x64-daemon-scripts.zip linux-daemon-scripts.tar.gz; do
+            printf 'agentsbb-%s\nclawmessenger-%s\n' "$base" "$base" >> "$expected"
+          done
+          for suffix in \
+            windows-amd64.zip windows-arm64.zip linux-amd64.tar.gz \
+            linux-arm64.tar.gz darwin-amd64.tar.gz darwin-arm64.tar.gz; do
+            printf 'xuangene-cli-%s-%s\n' "$VERSION" "$suffix" >> "$expected"
+          done
+          printf '%s\n' checksums.txt manifest.json latest.json SHA256SUMS >> "$expected"
+          sort -o "$expected" "$expected"
+          if [[ "$(wc -l < "$expected")" -ne 30 ]]; then
+            echo "::error::expected asset list is not 30 lines"
+            exit 1
+          fi
+          ls -1A | sort > "$RUNNER_TEMP/actual-assets.txt"
+          if ! diff -u "$expected" "$RUNNER_TEMP/actual-assets.txt"; then
+            echo "::error::release asset set does not match the expected 30 names"
+            exit 1
+          fi
+          if [[ "$(wc -l < SHA256SUMS)" -ne 20 ]]; then
+            echo "::error::SHA256SUMS lines = $(wc -l < SHA256SUMS), want 20"
+            exit 1
+          fi
+          while read -r hash name; do
+            name="${name#\*}"
+            case "$name" in
+              clawmessenger-*)
+                main="agentsbb-${name#clawmessenger-}"
+                want="$(awk -v f="$main" '{ n=$2; sub(/^\*/,"",n); if (n == f) { print $1; exit } }' SHA256SUMS)"
+                if [[ -z "$want" || "$want" != "$hash" ]]; then
+                  echo "::error::legacy alias hash mismatch: $name vs $main"
+                  exit 1
+                fi
+                ;;
+            esac
+          done < SHA256SUMS
+          jq -e --arg tag "agentsbb-v${VERSION}" '.tag_name == $tag' latest.json >/dev/null
+          jq -e --arg ver "${VERSION}" \
+            '.version == $ver and (.artifacts | length == 6) and ([.artifacts[] | select(.rc_hub == "available")] | length == 4)' \
+            manifest.json >/dev/null
+          if [[ "$(wc -l < checksums.txt)" -ne 6 ]]; then
+            echo "::error::checksums.txt lines = $(wc -l < checksums.txt), want 6"
+            exit 1
+          fi
+          echo "asset validation ok: 30 assets, SHA256SUMS 20 lines, alias hashes match, xuangene manifest/latest/checksums consistent"
 
       - name: Create release
         env:
@@ -296,10 +367,57 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#agentsbb-v}"
-          if [[ "$VERSION" == "$TAG" ]]; then VERSION="${TAG#clawmessenger-v}"; fi
-          NOTES="$(printf 'Standalone AgentsBB CLI builds (Go binary with the RongCloud sidecar embedded).\n\nDownload the binary for your platform from the assets below; see SHA256SUMS for checksums. Windows: agentsbb-windows-x64.exe. macOS/Linux: chmod +x before first run.\n\nWindows only: agentsbb-windows-x64-daemon-scripts.zip keeps the agents running in the background, so closing the console no longer takes them offline. Unzip next to the exe and run `agentsbb-daemon.cmd start` (also: stop / restart / status / logs / install-startup / install / uninstall).\n\nLinux/macOS: agentsbb-linux-daemon-scripts.tar.gz does the same -- the agents stay online after you close the shell. Untar and run `./agentsbb-daemon.sh start`; `install-service` registers a systemd unit (boot start + crash restart). Also: stop / restart / status / logs / uninstall.\n\nLegacy names: the `clawmessenger-*` assets are byte-identical copies of the `agentsbb-*` ones, kept so pre-rebrand clients can still self-update once. They are deprecated and will be removed soon; the `clawmessenger` command itself prints a warning and forwards to `agentsbb`.\n\nShared rc-hub (optional, for AGENTSBB_RC_HUB=1): agentsbb-rc-hub-windows-x64.exe, agentsbb-rc-hub-linux-x64, agentsbb-rc-hub-linux-arm64 and agentsbb-rc-hub-darwin-arm64 are built from the same source and version as the CLI; the clawmessenger-rc-hub-* legacy aliases are byte-identical copies. AGENTSBB_RC_HUB defaults to 0 (off). Hub lookup order: --hub-path > AGENTSBB_RC_HUB_PATH > agentsbb-rc-hub[.exe] beside the agentsbb binary > PATH; download the asset for your platform and rename it to agentsbb-rc-hub[.exe] beside the agentsbb binary, or point AGENTSBB_RC_HUB_PATH (or --hub-path) at the downloaded file. The RongCloud bridge is already embedded in the agentsbb binary (extracted automatically to the cache dir); bridge lookup order: --bridge-path > AGENTSBB_RONGCLOUD_BRIDGE > embedded > agentsbb-rongcloud-bridge[.exe] beside the binary > PATH (the attach layer also accepts AGENTSBB_BRIDGE_PATH when no bridge path is supplied).\n\n'; cat artifacts/SHA256SUMS)"
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            printf 'AgentsBB %s + xuangene CLI %s (unified release).\n\n' "$VERSION" "$VERSION"
+            cat <<'EOF'
+          Standalone AgentsBB CLI builds (Go binary with the RongCloud sidecar embedded).
+
+          Download the binary for your platform from the assets below; see SHA256SUMS for checksums. Windows: agentsbb-windows-x64.exe. macOS/Linux: chmod +x before first run.
+
+          Windows only: agentsbb-windows-x64-daemon-scripts.zip keeps the agents running in the background, so closing the console no longer takes them offline. Unzip next to the exe and run `agentsbb-daemon.cmd start` (also: stop / restart / status / logs / install-startup / install / uninstall).
+
+          Linux/macOS: agentsbb-linux-daemon-scripts.tar.gz does the same -- the agents stay online after you close the shell. Untar and run `./agentsbb-daemon.sh start`; `install-service` registers a systemd unit (boot start + crash restart). Also: stop / restart / status / logs / uninstall.
+
+          Legacy names: the `clawmessenger-*` assets are byte-identical copies of the `agentsbb-*` ones, kept so pre-rebrand clients can still self-update once. They are deprecated and will be removed soon; the `clawmessenger` command itself prints a warning and forwards to `agentsbb`.
+          EOF
+            cat <<'EOF'
+
+          Shared rc-hub (optional, for AGENTSBB_RC_HUB=1): agentsbb-rc-hub-windows-x64.exe, agentsbb-rc-hub-linux-x64, agentsbb-rc-hub-linux-arm64 and agentsbb-rc-hub-darwin-arm64 are built from the same source and version as the CLI; the clawmessenger-rc-hub-* legacy aliases are byte-identical copies. AGENTSBB_RC_HUB defaults to 0 (off). Hub lookup order: --hub-path > AGENTSBB_RC_HUB_PATH > agentsbb-rc-hub[.exe] beside the agentsbb binary > PATH; download the asset for your platform and rename it to agentsbb-rc-hub[.exe] beside the agentsbb binary, or point AGENTSBB_RC_HUB_PATH (or --hub-path) at the downloaded file. The RongCloud bridge is already embedded in the agentsbb binary (extracted automatically to the cache dir); bridge lookup order: --bridge-path > AGENTSBB_RONGCLOUD_BRIDGE > embedded > agentsbb-rongcloud-bridge[.exe] beside the binary > PATH (the attach layer also accepts AGENTSBB_BRIDGE_PATH when no bridge path is supplied).
+
+          Sharing one rc-hub between the two products does NOT require matching versions: (1) same machine, same OS user and same account (accountKey = sha256(appKey + 0x00 + userId) -> same hub directory); (2) both products use the hub path (AGENTSBB_RC_HUB=1 / XUANGENE_RC_HUB=1, default 1 at GA; an old agentsbb or a switch set to 0 still starts its own legacy sidecar and only then creates extra connections); (3) compatible protocolVersion (currently v1 must be equal; hubVersion is display-only and never compared). xuangene 2.0.0 and agentsbb 1.3.x (with hub enabled) can therefore attach to the same hub: the running hub is the agentsbb-rc-hub shipped with whichever product started first, and the other product is just a client. Only a future protocolVersion major bump is incompatible (old clients get protocol_mismatch: xuangene falls back to polling, agentsbb reports an error and falls back); within v1 only backwards-compatible additive fields are added. Upgrading both products on the same tag is only a release recommendation (easier verification, avoids mixed legacy sidecars), not a shared-hub precondition.
+          EOF
+            printf '\nxuangene CLI (璇玑 CLI) in this release: tag `agentsbb-v%s`, version %s.\n' "$VERSION" "$VERSION"
+            cat <<'EOF'
+          - 6 archives: xuangene-cli-<ver>-<os>-<arch>.(zip|tar.gz) for windows/amd64, windows/arm64, linux/amd64, linux/arm64, darwin/amd64, darwin/arm64. The 4 rc-hub platforms (windows-amd64, linux-amd64, linux-arm64, darwin-arm64) bundle agentsbb-rc-hub + agentsbb-rongcloud-bridge in the archive.
+          - checksums.txt (SHA-256 for the 6 archives), manifest.json (static artifact list for zero-install/--manifest), latest.json (GitHub-shaped manifest pointers).
+          - The new xuangene updater resolves tag agentsbb-v<ver> against the GitHub Release API (api.github.com/repos/clawmessenger/agentsbb-cli/releases).
+          - Migration: new installs download the archive for their platform. Existing xuangene 1.1.22 clients (baked to https://www.xuangene.com/api/kf/cli/releases) are served by the byte-identical site mirror of this version; once upgraded to 2.0.0 they switch to the GitHub channel automatically. If the site mirror is unavailable, download the archive for your platform manually from this Release (https://github.com/clawmessenger/agentsbb-cli/releases/latest).
+          - Unauthenticated GitHub API is rate limited (60 requests/hour/IP): if the updater reports 403/429, download manually from https://github.com/clawmessenger/agentsbb-cli/releases/latest or point XUANGENE_KF_RELEASE_API_BASE at the site mirror release base.
+          EOF
+            printf '\nSHA256SUMS (agentsbb-* and clawmessenger-* legacy aliases):\n\n```\n'
+            cat artifacts/SHA256SUMS
+            printf '```\n'
+          } > "$notes"
+          # Draft first so a partial upload can never become the public release.
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --title "AgentsBB ${VERSION}" \
-            --notes "$NOTES" \
+            --notes-file "$notes" \
+            --draft \
             artifacts/*
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name' | sort > "$RUNNER_TEMP/uploaded-assets.txt"
+          if ! diff -u "$RUNNER_TEMP/expected-assets.txt" "$RUNNER_TEMP/uploaded-assets.txt"; then
+            echo "::error::uploaded release asset set mismatch; deleting draft"
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes || true
+            exit 1
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          DRAFT="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
+          COUNT="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"
+          if [[ "$DRAFT" != "false" || "$COUNT" != "30" ]]; then
+            echo "::error::published release check failed: isDraft=$DRAFT assets=$COUNT"
+            exit 1
+          fi
+          echo "published $TAG with 30 assets"
