@@ -1,24 +1,23 @@
+# Reusable packaging workflow for the xuangene CLI (璇玑 CLI).
+#
+# Called from agentsbb-release.yml for the single tag `agentsbb-vX.Y.Z`: it has
+# no trigger of its own and never writes a GitHub Release. Its only output is
+# the flat artifact `xuangene-release-assets` (9 files: 6 archives +
+# checksums.txt + manifest.json + latest.json) published by the caller inside
+# the same GitHub Release as the agentsbb CLI assets.
+# 4 rc-hub platforms (windows/amd64, linux/amd64, linux/arm64, darwin/arm64)
+# build hub + bridge on native runners and are packaged into 6-platform
+# archives; the other 2 (windows/arm64, darwin/amd64) ship xuangene only and
+# mark rc_hub=unavailable.
+# The release base is the fixed GitHub API base (no repository variable):
+# https://api.github.com/repos/clawmessenger/agentsbb-cli/releases
 name: xuangene release
 
-# 同一 tag `agentsbb-vX.Y.Z` 同时触发 agentsbb-release.yml 与 xuangene-release.yml。
-# 本 workflow 只产 xuangene-cli 归档 artifact，不发 GitHub Release，资产名与
-# agentsbb 的 agentsbb-*/SHA256SUMS 不冲突。
-# 4 个 rc-hub 可用平台（windows/amd64、linux/amd64、linux/arm64、darwin/arm64）
-# 由原生 runner 分别构建 hub 与 bridge，再在 windows package job 聚合成 6 平台归档；
-# 其余 2 平台（windows/arm64、darwin/amd64）只装 xuangene，manifest rc_hub=unavailable。
-# 发 tag 前需在 GitHub repo 设置变量 XUANGENE_RELEASE_BASE（真实 https release base）；
-# 为空或非 https 时 package job 直接失败，不把任何占位/内网地址烘焙进产物。
 on:
-  push:
-    tags:
-      - "agentsbb-v*.*.*"
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: xuangene-release-${{ github.ref }}
-  cancel-in-progress: false
 
 jobs:
   test:
@@ -134,10 +133,8 @@ jobs:
         with:
           pattern: "bridge-*"
           path: ${{ runner.temp }}/kf-prebuilt
-      - name: Resolve version and release base
+      - name: Resolve version
         id: version
-        env:
-          XUANGENE_RELEASE_BASE: ${{ vars.XUANGENE_RELEASE_BASE }}
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
@@ -145,29 +142,45 @@ jobs:
             throw "tag '$tag' is not agentsbb-v<major>.<minor>.<patch>"
           }
           $ver = "v$($Matches[1])"
-          $base = $env:XUANGENE_RELEASE_BASE
-          if ([string]::IsNullOrWhiteSpace($base)) {
-            throw "Repository variable XUANGENE_RELEASE_BASE is not set; configure the real https CLI release base before tagging."
-          }
-          $base = $base.Trim().TrimEnd('/')
-          if ($base -notmatch '^https://') {
-            throw "XUANGENE_RELEASE_BASE must be an https URL."
-          }
           "value=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
-          "base=$base" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
           Write-Host "xuangene version: $ver (tag $tag)"
       - name: Package
         shell: pwsh
         run: |
-          $out = Join-Path $env:RUNNER_TEMP "kf-cli-release"
-          Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
           $prebuilt = Join-Path $env:RUNNER_TEMP "kf-prebuilt"
           & .\xuangene\scripts\kf_package_cli.ps1 `
             -Version "${{ steps.version.outputs.value }}" `
-            -ReleaseBase "${{ steps.version.outputs.base }}" `
-            -PrebuiltDir $prebuilt `
-            -ReleasesDir $out -Publish
+            -ReleaseBase "https://api.github.com/repos/clawmessenger/agentsbb-cli/releases" `
+            -PrebuiltDir $prebuilt
+      - name: Stage release assets
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.value }}"
+          $verNum = $ver.TrimStart('v')
+          $src = Join-Path $env:GITHUB_WORKSPACE "xuangene\dist\kf-release\$ver"
+          $out = Join-Path $env:RUNNER_TEMP "kf-cli-release\$ver"
+          Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $expected = @(
+            "xuangene-cli-$verNum-windows-amd64.zip",
+            "xuangene-cli-$verNum-windows-arm64.zip",
+            "xuangene-cli-$verNum-linux-amd64.tar.gz",
+            "xuangene-cli-$verNum-linux-arm64.tar.gz",
+            "xuangene-cli-$verNum-darwin-amd64.tar.gz",
+            "xuangene-cli-$verNum-darwin-arm64.tar.gz",
+            "checksums.txt",
+            "manifest.json",
+            "latest.json"
+          )
+          foreach ($name in $expected) {
+            $path = Join-Path $src $name
+            if (-not (Test-Path -LiteralPath $path)) { throw "missing packaged asset $name in $src" }
+            Copy-Item -LiteralPath $path -Destination (Join-Path $out $name) -Force
+          }
+          $actual = @(Get-ChildItem -LiteralPath $out -File | ForEach-Object { $_.Name } | Sort-Object)
+          if ($actual.Count -ne 9) { throw "staged xuangene assets = $($actual.Count), want 9" }
+          if (Compare-Object ($expected | Sort-Object) $actual) { throw "staged xuangene asset names mismatch" }
+          Write-Host "staged 9 flat xuangene release assets in $out"
       - name: Smoke packaged version
         shell: pwsh
         run: |
@@ -189,6 +202,9 @@ jobs:
           }
           $manifestPath = Join-Path $env:RUNNER_TEMP "kf-cli-release\$ver\manifest.json"
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          if ($manifest.version -ne $verNum) {
+            throw "manifest version = '$($manifest.version)', want '$verNum'"
+          }
           if ($manifest.artifacts.Count -ne 6) {
             throw "manifest artifacts = $($manifest.artifacts.Count), want 6"
           }
@@ -199,6 +215,24 @@ jobs:
           }
           if (@($manifest.artifacts | Where-Object { $_.rc_hub -eq "available" }).Count -ne 4) {
             throw "manifest rc_hub=available count must be 4"
+          }
+          $checksumsPath = Join-Path $env:RUNNER_TEMP "kf-cli-release\$ver\checksums.txt"
+          if (@(Get-Content -LiteralPath $checksumsPath).Count -ne 6) {
+            throw "checksums.txt lines = $(@(Get-Content -LiteralPath $checksumsPath).Count), want 6"
+          }
+          $latestPath = Join-Path $env:RUNNER_TEMP "kf-cli-release\$ver\latest.json"
+          $latest = Get-Content -LiteralPath $latestPath -Raw | ConvertFrom-Json
+          if ($latest.tag_name -ne "agentsbb-v$verNum") {
+            throw "latest.json tag_name = '$($latest.tag_name)', want 'agentsbb-v$verNum'"
+          }
+          if (@($latest.assets).Count -ne 7) {
+            throw "latest.json assets = $(@($latest.assets).Count), want 7 (6 archives + checksums.txt)"
+          }
+          $wantUrlPrefix = "https://github.com/clawmessenger/agentsbb-cli/releases/download/agentsbb-v$verNum/"
+          foreach ($asset in $latest.assets) {
+            if ($asset.browser_download_url -notlike "$wantUrlPrefix*") {
+              throw "latest.json url '$($asset.browser_download_url)' does not start with $wantUrlPrefix"
+            }
           }
           $smokeHome = Join-Path $env:RUNNER_TEMP "kf-cli-smoke-home"
           New-Item -ItemType Directory -Force -Path $smokeHome | Out-Null
@@ -215,6 +249,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: xuangene-cli-${{ steps.version.outputs.value }}
-          path: ${{ runner.temp }}/kf-cli-release
+          name: xuangene-release-assets
+          path: ${{ runner.temp }}/kf-cli-release/${{ steps.version.outputs.value }}/*
           if-no-files-found: error
+          retention-days: 7
