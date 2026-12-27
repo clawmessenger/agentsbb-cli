@@ -7,10 +7,9 @@
 # ship independently from the server/web/desktop release train.
 # xuangene-release.yml is called as a reusable workflow and contributes its 9
 # flat assets (6 archives + checksums.txt + manifest.json + latest.json) to the
-# same Release; the clawmessenger-v*.*.* trigger is gone, while the legacy
-# clawmessenger-* asset aliases are kept below for pre-rebrand clients.
-# TODO(rebrand-retire): v1.6.0 随 `clawmessenger` 垫片一起删掉「Legacy asset
-# aliases」步骤与 clawmessenger-* 别名。
+# same Release; the clawmessenger-v*.*.* trigger and legacy clawmessenger-*
+# release asset aliases have been retired (only the daemon-script shims inside
+# the script bundles remain for now).
 #
 # The embedded RongCloud sidecar is a Node SEA executable, so each target still
 # needs its own runner.
@@ -272,33 +271,17 @@ jobs:
             -C packages/agentsbb-sidecar/scripts/linux agentsbb-daemon.sh clawmessenger-daemon.sh
           tar -tzvf artifacts/agentsbb-linux-daemon-scripts.tar.gz
 
-      # 旧名单别名：字节完全相同的第二份文件名，只为了让 1.3.x 客户端
-      # 的自更新（写死了 clawmessenger-* 资产名）还能拉到本版本。
-      # 哈希与主名单完全一致，所以 SHA256SUMS 里两套名都会出现。
-      # TODO(rebrand-retire): v1.6.0 删除整个步骤。
-      - name: Legacy asset aliases
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd artifacts
-          for f in agentsbb-*; do
-            legacy="clawmessenger-${f#agentsbb-}"
-            cp -f "$f" "$legacy"
-            echo "alias: $f -> $legacy"
-          done
-          ls -l
-
-      # 一份 SHA256SUMS 列全新旧两套名字（内容相同的两行哈希也相同）。
+      # 一份 SHA256SUMS 覆盖全部 agentsbb-* 资产。
       # 显式列出通配符，避免把 SHA256SUMS 自己也算进去；不含 xuangene 资产
       # （它们用自身的 checksums.txt）。
       - name: Generate checksums
         run: |
           set -euo pipefail
           cd artifacts
-          sha256sum agentsbb-* clawmessenger-* | tee SHA256SUMS
+          sha256sum agentsbb-* | tee SHA256SUMS
 
-      # 公开前校验：30 个资产名精确匹配（agentsbb 10 + legacy 10 + SHA256SUMS
-      # + xuangene 9），SHA256SUMS 20 行且别名成对同哈希，xuangene 清单自洽。
+      # 公开前校验：20 个资产名精确匹配（agentsbb 10 + SHA256SUMS + xuangene 9），
+      # SHA256SUMS 10 行且哈希匹配，xuangene 清单自洽。
       - name: Validate asset set
         shell: bash
         run: |
@@ -315,7 +298,7 @@ jobs:
             windows-x64.exe linux-x64 linux-arm64 darwin-arm64 \
             rc-hub-windows-x64.exe rc-hub-linux-x64 rc-hub-linux-arm64 rc-hub-darwin-arm64 \
             windows-x64-daemon-scripts.zip linux-daemon-scripts.tar.gz; do
-            printf 'agentsbb-%s\nclawmessenger-%s\n' "$base" "$base" >> "$expected"
+            printf 'agentsbb-%s\n' "$base" >> "$expected"
           done
           for suffix in \
             windows-amd64.zip windows-arm64.zip linux-amd64.tar.gz \
@@ -324,38 +307,26 @@ jobs:
           done
           printf '%s\n' checksums.txt manifest.json latest.json SHA256SUMS >> "$expected"
           sort -o "$expected" "$expected"
-          if [[ "$(wc -l < "$expected")" -ne 30 ]]; then
-            echo "::error::expected asset list is not 30 lines"
+          if [[ "$(wc -l < "$expected")" -ne 20 ]]; then
+            echo "::error::expected asset list is not 20 lines"
             exit 1
           fi
           ls -1A | sort > "$RUNNER_TEMP/actual-assets.txt"
           if ! diff -u "$expected" "$RUNNER_TEMP/actual-assets.txt"; then
-            echo "::error::release asset set does not match the expected 30 names"
+            echo "::error::release asset set does not match the expected 20 names"
             exit 1
           fi
-          if [[ "$(wc -l < SHA256SUMS)" -ne 20 ]]; then
-            echo "::error::SHA256SUMS lines = $(wc -l < SHA256SUMS), want 20"
+          if [[ "$(wc -l < SHA256SUMS)" -ne 10 ]]; then
+            echo "::error::SHA256SUMS lines = $(wc -l < SHA256SUMS), want 10"
             exit 1
           fi
           while read -r hash name; do
             name="${name#\*}"
-            if [[ "$name" == agentsbb-* ]]; then
-              actual="$(sha256sum "$name" | awk '{print $1}')"
-              if [[ "$actual" != "$hash" ]]; then
-                echo "::error::SHA256SUMS hash mismatch: $name"
-                exit 1
-              fi
+            actual="$(sha256sum "$name" | awk '{print $1}')"
+            if [[ "$actual" != "$hash" ]]; then
+              echo "::error::SHA256SUMS hash mismatch: $name"
+              exit 1
             fi
-            case "$name" in
-              clawmessenger-*)
-                main="agentsbb-${name#clawmessenger-}"
-                want="$(awk -v f="$main" '{ n=$2; sub(/^\*/,"",n); if (n == f) { print $1; exit } }' SHA256SUMS)"
-                if [[ -z "$want" || "$want" != "$hash" ]]; then
-                  echo "::error::legacy alias hash mismatch: $name vs $main"
-                  exit 1
-                fi
-                ;;
-            esac
           done < SHA256SUMS
           while read -r hash name; do
             name="${name#\*}"
@@ -373,7 +344,7 @@ jobs:
             echo "::error::checksums.txt lines = $(wc -l < checksums.txt), want 6"
             exit 1
           fi
-          echo "asset validation ok: 30 assets, SHA256SUMS 20 lines, alias hashes match, xuangene manifest/latest/checksums consistent"
+          echo "asset validation ok: 20 assets, SHA256SUMS 10 lines, xuangene manifest/latest/checksums consistent"
 
       - name: Preflight release state
         env:
@@ -411,12 +382,10 @@ jobs:
           Windows only: agentsbb-windows-x64-daemon-scripts.zip keeps the agents running in the background, so closing the console no longer takes them offline. Unzip next to the exe and run `agentsbb-daemon.cmd start` (also: stop / restart / status / logs / install-startup / install / uninstall).
 
           Linux/macOS: agentsbb-linux-daemon-scripts.tar.gz does the same -- the agents stay online after you close the shell. Untar and run `./agentsbb-daemon.sh start`; `install-service` registers a systemd unit (boot start + crash restart). Also: stop / restart / status / logs / uninstall.
-
-          Legacy names: the `clawmessenger-*` assets are byte-identical copies of the `agentsbb-*` ones, kept so pre-rebrand clients can still self-update once. They are deprecated and will be removed soon; the `clawmessenger` command itself prints a warning and forwards to `agentsbb`.
           EOF
             cat <<'EOF'
 
-          Shared rc-hub (optional, for AGENTSBB_RC_HUB=1): agentsbb-rc-hub-windows-x64.exe, agentsbb-rc-hub-linux-x64, agentsbb-rc-hub-linux-arm64 and agentsbb-rc-hub-darwin-arm64 are built from the same source and version as the CLI; the clawmessenger-rc-hub-* legacy aliases are byte-identical copies. AGENTSBB_RC_HUB defaults to 0 (off). Hub lookup order: --hub-path > AGENTSBB_RC_HUB_PATH > agentsbb-rc-hub[.exe] beside the agentsbb binary > PATH; download the asset for your platform and rename it to agentsbb-rc-hub[.exe] beside the agentsbb binary, or point AGENTSBB_RC_HUB_PATH (or --hub-path) at the downloaded file. The RongCloud bridge is already embedded in the agentsbb binary (extracted automatically to the cache dir); bridge lookup order: --bridge-path > AGENTSBB_RONGCLOUD_BRIDGE > embedded > agentsbb-rongcloud-bridge[.exe] beside the binary > PATH (the attach layer also accepts AGENTSBB_BRIDGE_PATH when no bridge path is supplied).
+          Shared rc-hub (optional, for AGENTSBB_RC_HUB=1): agentsbb-rc-hub-windows-x64.exe, agentsbb-rc-hub-linux-x64, agentsbb-rc-hub-linux-arm64 and agentsbb-rc-hub-darwin-arm64 are built from the same source and version as the CLI. AGENTSBB_RC_HUB defaults to 0 (off). Hub lookup order: --hub-path > AGENTSBB_RC_HUB_PATH > agentsbb-rc-hub[.exe] beside the agentsbb binary > PATH; download the asset for your platform and rename it to agentsbb-rc-hub[.exe] beside the agentsbb binary, or point AGENTSBB_RC_HUB_PATH (or --hub-path) at the downloaded file. The RongCloud bridge is already embedded in the agentsbb binary (extracted automatically to the cache dir); bridge lookup order: --bridge-path > AGENTSBB_RONGCLOUD_BRIDGE > embedded > agentsbb-rongcloud-bridge[.exe] beside the binary > PATH (the attach layer also accepts AGENTSBB_BRIDGE_PATH when no bridge path is supplied).
 
           Sharing one rc-hub between the two products does NOT require matching versions: (1) same machine, same OS user and same account (accountKey = sha256(appKey + 0x00 + userId) -> same hub directory); (2) both products use the hub path (AGENTSBB_RC_HUB=1 / XUANGENE_RC_HUB=1, default 1 at GA; an old agentsbb or a switch set to 0 still starts its own legacy sidecar and only then creates extra connections); (3) compatible protocolVersion (currently v1 must be equal; hubVersion is display-only and never compared). xuangene 2.0.0 and agentsbb 1.3.x (with hub enabled) can therefore attach to the same hub: the running hub is the agentsbb-rc-hub shipped with whichever product started first, and the other product is just a client. Only a future protocolVersion major bump is incompatible (old clients get protocol_mismatch: xuangene falls back to polling, agentsbb reports an error and falls back); within v1 only backwards-compatible additive fields are added. Upgrading both products on the same tag is only a release recommendation (easier verification, avoids mixed legacy sidecars), not a shared-hub precondition.
           EOF
@@ -428,7 +397,7 @@ jobs:
           - Migration: new installs download the archive for their platform. Existing xuangene 1.1.22 clients (baked to https://www.xuangene.com/api/kf/cli/releases) are served by the byte-identical site mirror of this version; once upgraded to 2.0.0 they switch to the GitHub channel automatically. If the site mirror is unavailable, download the archive for your platform manually from this Release (https://github.com/clawmessenger/agentsbb-cli/releases/latest).
           - Unauthenticated GitHub API is rate limited (60 requests/hour/IP): if the updater reports 403/429, download manually from https://github.com/clawmessenger/agentsbb-cli/releases/latest or point XUANGENE_KF_RELEASE_API_BASE at the site mirror release base.
           EOF
-            printf '\nSHA256SUMS (agentsbb-* and clawmessenger-* legacy aliases):\n\n```\n'
+            printf '\nSHA256SUMS (agentsbb-*):\n\n```\n'
             cat artifacts/SHA256SUMS
             printf '```\n'
           } > "$notes"
@@ -449,8 +418,8 @@ jobs:
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           DRAFT="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
           COUNT="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"
-          if [[ "$DRAFT" != "false" || "$COUNT" != "30" ]]; then
+          if [[ "$DRAFT" != "false" || "$COUNT" != "20" ]]; then
             echo "::error::published release check failed: isDraft=$DRAFT assets=$COUNT"
             exit 1
           fi
-          echo "published $TAG with 30 assets"
+          echo "published $TAG with 20 assets"
