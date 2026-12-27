@@ -18,10 +18,6 @@ const (
 	codexOutputStyleEnd   = "<!-- agentsbb:output-style:end -->"
 	codexBehaviorBegin    = "<!-- agentsbb:behavior:begin -->"
 	codexBehaviorEnd      = "<!-- agentsbb:behavior:end -->"
-	legacyOutputBegin     = "<!-- clawmessenger:output-style:begin -->"
-	legacyOutputEnd       = "<!-- clawmessenger:output-style:end -->"
-	legacyBehaviorBegin   = "<!-- clawmessenger:behavior:begin -->"
-	legacyBehaviorEnd     = "<!-- clawmessenger:behavior:end -->"
 
 	LeanAgentSystemPrompt   = "你是角色推荐器：不要使用任何工具，不要分析或解释，直接输出用户要求的 JSON 对象。"
 	TerseAgentSystemPrompt  = "你是这场对话中的一位参与者。直接给出你的观点与论证，不要客套、不要复述用户的话或上面的指令，不要先宣告你打算做什么。需要调用工具时直接调用。回答控制在 300 字以内，除非用户明确要求更长。"
@@ -73,14 +69,6 @@ func codexAgentsPath() string {
 	return filepath.Join(home, ".codex", "AGENTS.md")
 }
 
-func normalizeLegacyMarkers(base string) string {
-	base = strings.ReplaceAll(base, legacyOutputBegin, codexOutputStyleBegin)
-	base = strings.ReplaceAll(base, legacyOutputEnd, codexOutputStyleEnd)
-	base = strings.ReplaceAll(base, legacyBehaviorBegin, codexBehaviorBegin)
-	base = strings.ReplaceAll(base, legacyBehaviorEnd, codexBehaviorEnd)
-	return base
-}
-
 func mergeMarkedBlock(base, beginMarker, endMarker, body string) string {
 	begin := strings.Index(base, beginMarker)
 	end := strings.Index(base, endMarker)
@@ -116,7 +104,7 @@ func removeMarkedBlock(base, beginMarker, endMarker string) string {
 }
 
 func mergeCodexBehaviorPrompt(existing, prompt string) string {
-	base := normalizeLegacyMarkers(existing)
+	base := existing
 	text := strings.TrimSpace(prompt)
 	if text == "" {
 		return removeMarkedBlock(base, codexBehaviorBegin, codexBehaviorEnd)
@@ -154,7 +142,7 @@ func ensureCodexBehaviorPrompt(prompt string) bool {
 }
 
 func mergeCodexOutputStyle(existing string) string {
-	return mergeMarkedBlock(normalizeLegacyMarkers(existing), codexOutputStyleBegin, codexOutputStyleEnd, codexOutputStyleBody)
+	return mergeMarkedBlock(existing, codexOutputStyleBegin, codexOutputStyleEnd, codexOutputStyleBody)
 }
 
 // ensureCodexOutputStyle keeps the managed output-style block in AGENTS.md.
@@ -660,8 +648,6 @@ func discoverOpencodeConfigPath(env []string) string {
 	candidates := make([]string, 0, 5)
 	if cfg := envLookup(env, "AGENTSBB_OPENCODE_CONFIG"); cfg != "" {
 		candidates = append(candidates, cfg)
-	} else if cfg := envLookup(env, "CLAWMESSENGER_OPENCODE_CONFIG"); cfg != "" {
-		candidates = append(candidates, cfg)
 	}
 	if xdg := envLookup(env, "XDG_CONFIG_HOME"); xdg != "" {
 		candidates = append(candidates, filepath.Join(xdg, "opencode", "opencode.json"))
@@ -798,13 +784,9 @@ func SyncAgentPermissionConfig(agentName string, fsRestricted bool) string {
 	}
 	env := os.Environ()
 	fullRaw := envLookup(env, "AGENTSBB_OPENCODE_FULL_CONFIG")
-	if fullRaw == "" {
-		fullRaw = envLookup(env, "CLAWMESSENGER_OPENCODE_FULL_CONFIG")
-	}
 	if envFlagSet(fullRaw) ||
 		envLookup(env, "OPENCODE_CONFIG") != "" ||
-		envLookup(env, "AGENTSBB_OPENCODE_CONFIG") != "" ||
-		envLookup(env, "CLAWMESSENGER_OPENCODE_CONFIG") != "" {
+		envLookup(env, "AGENTSBB_OPENCODE_CONFIG") != "" {
 		return ""
 	}
 	return ensureDeviceOpencodeConfig(env, deviceOpencodeConfigInput{

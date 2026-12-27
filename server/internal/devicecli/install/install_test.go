@@ -10,25 +10,9 @@ func TestPathsForPlatforms(t *testing.T) {
 	if win.Dir != filepath.Join("C:\\Users\\u\\AppData\\Local", "agentsbb") || win.Exe != "agentsbb.exe" {
 		t.Fatalf("unexpected windows paths: %+v", win)
 	}
-	legacy := LegacyPathsFor("win32", "C:\\Users\\u", "")
-	if legacy.Exe != "clawmessenger.exe" || filepath.Base(legacy.Dir) != "clawmessenger" {
-		t.Fatalf("unexpected legacy windows paths: %+v", legacy)
-	}
 	unix := PathsFor("linux", "/home/u", "")
 	if unix.Target != filepath.Join("/home/u", ".local", "bin", "agentsbb") || unix.Exe != "agentsbb" {
 		t.Fatalf("unexpected unix paths: %+v", unix)
-	}
-}
-
-func TestIsLegacyExeName(t *testing.T) {
-	if !IsLegacyExeName(`C:\\Users\\u\\AppData\\Local\\clawmessenger\\CLAWMESSENGER.EXE`, "windows") {
-		t.Fatal("windows legacy name should match case-insensitively")
-	}
-	if !IsLegacyExeName("/home/u/.local/bin/clawmessenger", "linux") {
-		t.Fatal("unix legacy name should match")
-	}
-	if IsLegacyExeName("/home/u/.local/bin/agentsbb", "linux") {
-		t.Fatal("agentsbb must not be treated as legacy")
 	}
 }
 

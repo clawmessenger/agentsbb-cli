@@ -1,10 +1,8 @@
 // Package install keeps the single-file agentsbb binary installed in a
-// per-user location, manages the user PATH and performs the one-time takeover
-// from a legacy clawmessenger install. Mirrors packages/agentsbb-cli/src/install.ts.
+// per-user location and manages the user PATH.
 package install
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,15 +11,10 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"time"
-
-	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/daemon"
-	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/state"
 )
 
 const (
-	TakeoverMarker = ".took-over-legacy-install.json"
-	rcPathLine     = `export PATH="$HOME/.local/bin:$PATH"`
+	rcPathLine = `export PATH="$HOME/.local/bin:$PATH"`
 )
 
 type InstallPaths struct {
@@ -42,33 +35,6 @@ func PathsFor(platform, homedir, localAppData string) InstallPaths {
 	}
 	dir := filepath.Join(homedir, ".local", "bin")
 	return InstallPaths{Dir: dir, Exe: "agentsbb", Target: filepath.Join(dir, "agentsbb")}
-}
-
-// LegacyPathsFor returns the pre-rebrand install locations. They are only
-// recognised by takeover and never written to.
-func LegacyPathsFor(platform, homedir, localAppData string) InstallPaths {
-	if platform == "windows" || platform == "win32" {
-		base := localAppData
-		if base == "" {
-			base = filepath.Join(homedir, "AppData", "Local")
-		}
-		dir := filepath.Join(base, "clawmessenger")
-		return InstallPaths{Dir: dir, Exe: "clawmessenger.exe", Target: filepath.Join(dir, "clawmessenger.exe")}
-	}
-	dir := filepath.Join(homedir, ".local", "bin")
-	return InstallPaths{Dir: dir, Exe: "clawmessenger", Target: filepath.Join(dir, "clawmessenger")}
-}
-
-func IsLegacyExeName(execPath, platform string) bool {
-	if execPath == "" {
-		return false
-	}
-	base := filepath.Base(execPath)
-	if platform == "windows" || platform == "win32" {
-		lower := strings.ToLower(base)
-		return lower == "clawmessenger" || lower == "clawmessenger.exe"
-	}
-	return base == "clawmessenger" || base == "clawmessenger.exe"
 }
 
 // UpgradeTargetPath returns the executable an in-place update should replace.
@@ -163,39 +129,6 @@ func copyFile(src, dst string) error {
 	return out.Close()
 }
 
-func writeLegacyCompatEntry(platform string, paths InstallPaths, execPath string) {
-	defer func() { _ = recover() }()
-	if platform == "windows" || platform == "win32" {
-		compat := filepath.Join(paths.Dir, "clawmessenger.exe")
-		if SamePath(execPath, compat, "win32") {
-			return
-		}
-		if selfInfo, err := os.Stat(execPath); err == nil {
-			if compatInfo, err := os.Stat(compat); err == nil && compatInfo.Size() == selfInfo.Size() {
-				return
-			}
-		}
-		tmp := fmt.Sprintf("%s.tmp-%d", compat, os.Getpid())
-		if err := copyFile(execPath, tmp); err == nil {
-			if err := os.Rename(tmp, compat); err != nil {
-				_ = copyFile(execPath, compat)
-			}
-		}
-		_ = os.Remove(tmp)
-		return
-	}
-	compat := filepath.Join(paths.Dir, "clawmessenger")
-	if SamePath(execPath, compat, platform) {
-		return
-	}
-	target := strings.ReplaceAll(paths.Target, `"`, `\"`)
-	shim := "#!/bin/sh\n# Deprecated alias kept during the ClawMessenger → AgentsBB rename.\nexec \"" + target + "\" \"$@\"\n"
-	if existing, err := os.ReadFile(compat); err == nil && string(existing) == shim {
-		return
-	}
-	_ = os.WriteFile(compat, []byte(shim), 0o755)
-}
-
 func ensureWindowsPath(dir string) bool {
 	query := exec.Command("reg", "query", `HKCU\Environment`, "/v", "Path")
 	output, err := query.Output()
@@ -281,7 +214,6 @@ func EnsureInstalled() *InstallResult {
 		}
 		_ = os.Remove(tmp)
 	}
-	writeLegacyCompatEntry(platform, paths, execPath)
 	pathAdded := false
 	if platform == "windows" {
 		pathAdded = ensureWindowsPath(paths.Dir)
@@ -289,96 +221,4 @@ func EnsureInstalled() *InstallResult {
 		pathAdded = ensureUnixPath(paths.Dir)
 	}
 	return &InstallResult{Copied: copied, PathAdded: pathAdded, Dir: paths.Dir, Target: paths.Target}
-}
-
-type TakeOverResult struct {
-	TakenOver bool
-	Reason    string
-	Target    string
-	Removed   []string
-}
-
-func removeLegacyAutostart(home string) []string {
-	removed := make([]string, 0)
-	switch runtime.GOOS {
-	case "windows":
-		for _, task := range []string{"ClawMessenger Agents", "clawmessenger-watchdog"} {
-			if exec.Command("schtasks", "/Delete", "/F", "/TN", task).Run() == nil {
-				removed = append(removed, "scheduled task ("+task+")")
-			}
-		}
-		appData := os.Getenv("APPDATA")
-		if appData == "" {
-			appData = filepath.Join(home, "AppData", "Roaming")
-		}
-		vbs := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "clawmessenger.vbs")
-		if _, err := os.Stat(vbs); err == nil {
-			if os.Remove(vbs) == nil {
-				removed = append(removed, vbs)
-			}
-		}
-	case "linux":
-		if exec.Command("systemctl", "disable", "--now", "clawmessenger").Run() == nil {
-			removed = append(removed, "systemd clawmessenger.service")
-		}
-		if exec.Command("systemctl", "--user", "disable", "--now", "clawmessenger").Run() == nil {
-			removed = append(removed, "systemd --user clawmessenger.service")
-		}
-		for _, unit := range []string{"/etc/systemd/system/clawmessenger.service", filepath.Join(home, ".config", "systemd", "user", "clawmessenger.service")} {
-			if _, err := os.Stat(unit); err == nil && os.Remove(unit) == nil {
-				removed = append(removed, unit)
-			}
-		}
-	case "darwin":
-		plist := filepath.Join(home, "Library", "LaunchAgents", "com.clawmessenger.supervisor.plist")
-		if exec.Command("launchctl", "remove", "com.clawmessenger.supervisor").Run() == nil {
-			removed = append(removed, "launchd com.clawmessenger.supervisor")
-		}
-		if _, err := os.Stat(plist); err == nil && os.Remove(plist) == nil {
-			removed = append(removed, plist)
-		}
-	}
-	return removed
-}
-
-// TakeOverLegacy finishes the one-time rename takeover when this process is
-// still running under the legacy clawmessenger executable name.
-func TakeOverLegacy(paths daemon.Paths, opts daemon.StartOptions) (TakeOverResult, error) {
-	execPath, err := os.Executable()
-	if err != nil {
-		return TakeOverResult{}, err
-	}
-	if !IsLegacyExeName(execPath, runtime.GOOS) {
-		return TakeOverResult{Reason: "not-legacy-name"}, nil
-	}
-	stateDir := state.StateHome()
-	marker := filepath.Join(stateDir, TakeoverMarker)
-	if _, err := os.Stat(marker); err == nil {
-		return TakeOverResult{Reason: "already-done"}, nil
-	}
-	home, _ := os.UserHomeDir()
-	fmt.Fprint(os.Stderr, "\n已升级为 AgentsBB，正在完成命名迁移（配置目录与自启服务）…\nUpgraded to AgentsBB — finishing the rename (state dir and autostart services)…\n")
-	newTarget := PathsFor(runtime.GOOS, home, os.Getenv("LOCALAPPDATA")).Target
-	serviceExe := newTarget
-	if _, statErr := os.Stat(newTarget); statErr != nil {
-		serviceExe = execPath
-	}
-	if err := daemon.InstallServiceForExe(paths, opts, serviceExe, io.Discard, os.Stderr); err != nil {
-		return TakeOverResult{Reason: err.Error()}, nil
-	}
-	removed := removeLegacyAutostart(home)
-	_ = os.MkdirAll(stateDir, 0o755)
-	version := os.Getenv("AGENTSBB_VERSION")
-	if version == "" {
-		version = os.Getenv("CLAWMESSENGER_VERSION")
-	}
-	payload, _ := json.MarshalIndent(map[string]string{
-		"version":       version,
-		"at":            time.Now().UTC().Format(time.RFC3339),
-		"legacyInstall": execPath,
-	}, "", "  ")
-	if err := os.WriteFile(marker, append(payload, '\n'), 0o600); err != nil {
-		return TakeOverResult{TakenOver: true, Reason: "marker-write-failed: " + err.Error(), Removed: removed}, nil
-	}
-	return TakeOverResult{TakenOver: true, Target: newTarget, Removed: removed}, nil
 }

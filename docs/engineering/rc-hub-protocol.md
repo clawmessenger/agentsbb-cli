@@ -12,10 +12,10 @@
 
 ## 1. 范围与不变量
 
-- 每台机器、每个 OS 用户、每个融云账号（appKey + userId）只有一个 `agentsbb-rc-hub` 进程，持有唯一 `rongcloud-bridge` 子进程和唯一融云长连接；`agentsbb`（supervisor / 每个 `run --agent`）与 `xuangene daemon` 都是本机 IPC 客户端。
+- 每台机器、每个 OS 用户、每个融云账号（appKey + userId）只有一个 `agentsbb-rc-hub` 进程，持有唯一 `rongcloud-bridge` 子进程和唯一融云长连接；`agentsbb`（supervisor / 每个 `run --agent`）都是本机 IPC 客户端。
 - 本协议只覆盖 **hub ↔ 客户端** 的本机 IPC；hub ↔ bridge 的内部 RPC 不对外暴露，且**不存在任意 bridge 方法透传**。
 - 通道无网络监听、只接受同一 OS 用户；融云 `appKey/userId/token` 只在内存与 IPC 传输，不写盘、不进日志/argv/错误响应/`status`；`hub.json`/`hub.token` 只用于发现与鉴权。
-- 客户端业务语义不变：agentsbb 的 `runtime/loop.go`（`InboundIMMessage`、own-message 回显过滤、`routeFieldsMatch`、`MessageUID` 去重、`command`/`chat_stop` 分发）与 xuangene 的信封/claim/去重逻辑均不改；hub 只做连接共享、订阅过滤、RPC 复用。
+- 客户端业务语义不变：agentsbb 的 `runtime/loop.go`（`InboundIMMessage`、own-message 回显过滤、`routeFieldsMatch`、`MessageUID` 去重、`command`/`chat_stop` 分发）不改；hub 只做连接共享、订阅过滤、RPC 复用。
 - 二进制名冻结：`agentsbb-rc-hub[.exe]` 与 `agentsbb-rongcloud-bridge[.exe]`。
 
 ## 2. 发现目录与权限
@@ -55,8 +55,8 @@
 
 ### 2.4 二进制查找顺序
 
-- hub 可执行：`--hub-path` / `AGENTSBB_RC_HUB_PATH`（xuangene：`--hub-path` / `XUANGENE_RC_HUB_PATH`）> 客户端可执行同目录 > `PATH`。
-- bridge 可执行：客户端侧解析顺序 `--bridge-path` / `AGENTSBB_BRIDGE_PATH`（xuangene：`--bridge-path` / `XUANGENE_BRIDGE_PATH`）> hub 可执行同目录 > `PATH`；`agentsbb` 旧每进程 sidecar 回退路径仍可使用自身内嵌 bridge，`agentsbb-rc-hub` 本体不内嵌 bridge。客户端拉起 hub 时把解析到的 bridge 路径通过 `--bridge-path` 传给 hub；hub 侧 `--bridge-path` 为可选参数，自身解析顺序相同（`--bridge-path` > hub 可执行同目录 > `PATH`），启动时解析不到可执行 bridge → exit 2（见 §8.2）。
+- hub 可执行：`--hub-path` / `AGENTSBB_RC_HUB_PATH` > 客户端可执行同目录 > `PATH`。
+- bridge 可执行：客户端侧解析顺序 `--bridge-path` / `AGENTSBB_BRIDGE_PATH` > hub 可执行同目录 > `PATH`；`agentsbb` 旧每进程 sidecar 回退路径仍可使用自身内嵌 bridge，`agentsbb-rc-hub` 本体不内嵌 bridge。客户端拉起 hub 时把解析到的 bridge 路径通过 `--bridge-path` 传给 hub；hub 侧 `--bridge-path` 为可选参数，自身解析顺序相同（`--bridge-path` > hub 可执行同目录 > `PATH`），启动时解析不到可执行 bridge → exit 2（见 §8.2）。
 - 找不到 hub 或 bridge：不进入共享路径，按降级 reason 处理（见 §8）；不塞入不可用文件/不半启动。
 
 ## 3. 传输与帧
@@ -88,7 +88,7 @@
   "userId":"u_1001",
   "token":"rc-token-A",
   "auth":"hub-secret-fixture",
-  "subscribe":["RC:TxtMsg","card_message","xuangene_team"]
+  "subscribe":["RC:TxtMsg","card_message"]
 }}
 ```
 
@@ -191,7 +191,7 @@
   - 新 token（≠ 当前 token）：更新内存当前 token（不落盘、不记日志）；先 `disconnect` 旧连接（若有）再以新 token `connect`，始终复用同一 bridge 进程、**禁止双连接**；立即返回 `{"ok":true,"changed":true,"connectionState":"connecting"}`，结果由后续 `connection` 事件通知。
   - 同 token（= 当前 token）：视为一次受控重试——若当前无进行中的连接尝试，则发起一次 `connect`（必要时先 `disconnect`）并返回 `{"ok":true,"changed":false,"connectionState":"connecting"}`；若该 token 的连接尝试已在进行中，则幂等返回 `{"ok":true,"changed":false,"connectionState":"connecting"}`，不重复发起。
   - 并发调用：逐帧串行处理，最后到达者生效；每次返回基于处理该帧时点；不得产生两个并行 connect/双连接。
-- xuangene 防死循环（与 server A1.3 一致）：收到 `auth_failed` 后单飞重新取 `/api/kf/im/token`，调用 `updateToken`；若同 token 重试仍失败（再次 `auth_failed`）→ 停止并降级 `token_rejected`（纯轮询），不再循环刷新。agentsbb 侧沿用既有 `ConnectTransport` 语义（unified account 不按 nodeId 刷新，只重试同 token；空 token 先 `RefreshToken`），attach 客户端把取得的 token 通过 hello/updateToken 交给 hub，hub **不调用**任何 server API 取 token。
+- agentsbb 沿用既有 `ConnectTransport` 语义（unified account 不按 nodeId 刷新，只重试同 token；空 token 先 `RefreshToken`），attach 客户端把取得的 token 通过 hello/updateToken 交给 hub，hub **不调用**任何 server API 取 token。
 
 ### 6.2 本地控制通道 `control`（status / stop，免融云凭据）
 
@@ -210,7 +210,7 @@
 
 ## 7. 类型注册与订阅白名单
 
-- 注册并集（bridge 连接级一次注册，共 11 个 objectName，顺序固定）：
+- 注册并集（bridge 连接级一次注册，共 10 个 objectName，顺序固定）：
   1. `RC:TxtMsg`
   2. `command`
   3. `card_message`
@@ -221,10 +221,9 @@
   8. `chat_stop`
   9. `chat_stop_result`
   10. `file_message`
-  11. `xuangene_team`
-- hub 以 `customTypes` 参数把 agentsbb 9 种自定义类型 + `xuangene_team` 作为并集注册给 bridge；注册与订阅无关。
+- hub 以 `customTypes` 参数把 agentsbb 9 种自定义类型注册给 bridge；注册与订阅无关。
 - `hello.subscribe` 仅做 fanout 过滤：任一订阅项不在上述白名单 → `invalid_params`（关闭）；重复项接受并去重；空/省略 = 不收 `message`。
-- 典型集合：agentsbb 客户端订阅 `RC:TxtMsg` + 9 种自定义类型（不订阅 `xuangene_team`，因此看不到团队消息）；xuangene 客户端只订阅 `xuangene_team`。
+- 典型集合：agentsbb 客户端订阅 `RC:TxtMsg` + 9 种自定义类型。
 - 未注册类型/未订阅类型在 hub 丢弃并计数（`eventsDroppedUnsubscribed`），不报错、不缓存、不落盘。
 
 ## 8. 客户端发现、生命周期与降级
@@ -235,7 +234,7 @@
 2. 计算账号目录，校验目录/文件权限（Unix owner+0700、文件 0600）。
 3. **attach**：连接 endpoint + `hello`，单次预算 2s（socket 连接 + 握手响应；hub 侧独立握手上限 5s）；结果为 `unauthorized` 时重读一次 `hub.token` 后重试一次（覆盖 hub 重启轮换 token）；成功后等待 `connected`（在 attach 预算内），未就绪也已完成订阅挂接，可继续等事件或按调用方要求降级。
 4. 失败 → **ensure**：以 detached 方式拉起 `agentsbb-rc-hub serve --dir <account-dir> --bridge-path <bridge-path> [--idle-timeout 60s]`（凭据不写 argv、只经 IPC），最多等 10s（轮询 `hub.json`/endpoint 每 100ms），期间反复尝试 attach；`serve` 若因锁被占 exit 3 则说明已有 hub 胜出，继续 attach 既有 hub。
-5. 超过 10s 仍失败 → 记降级 reason 并走回退路径：xuangene 纯轮询（12s）；agentsbb `AGENTSBB_RC_HUB=0` 或失败时按既有每进程 sidecar 路径（内置 bridge）回退或报错（POC 默认开关 0）。
+5. 超过 10s 仍失败 → 记降级 reason 并走回退路径：agentsbb `AGENTSBB_RC_HUB=0` 或失败时按既有每进程 sidecar 路径（内置 bridge）回退或报错（POC 默认开关 0）。
 6. 客户端重连退避：0.5s 起指数退避至 30s + jitter；连续 5 次快速失败后降为 60s 一次并记日志，避免 fork 风暴。（2026-12-23 澄清，见 §14.4）
 
 ### 8.2 hub 生命周期
@@ -283,9 +282,9 @@
 
 ### 8.4 降级 reason 与开关
 
-- 开关（环境变量为准，无 v1 flag）：`AGENTSBB_RC_HUB`、`XUANGENE_RC_HUB`；POC 阶段默认 0，GA 默认 1；`0`=关、`1`=开、未设置=默认、非法值=warning + 默认。
+- 开关（环境变量为准，无 v1 flag）：`AGENTSBB_RC_HUB`；POC 阶段默认 0，GA 默认 1；`0`=关、`1`=开、未设置=默认、非法值=warning + 默认。
 - 降级 reason 固定集合：`disabled`、`no_credentials`、`unbound_unihub`、`hub_unavailable`、`protocol_mismatch`、`token_rejected`、`unified_account_false`、`invalid_config`。
-- agentsbb 侧可观测：`agentsbb doctor` 输出保留原 `rongcloud bridge: ok` 行（发布门禁依赖），新增 hub 段；`agentsbb status --output json` 可增 `rc_hub` 信息（不改旧字段）。xuangene 不新增 doctor 命令，P1 仅 `status --output json` 增 additive 字段 `rc_hub:{enabled,attached,pid,hubVersion,protocolVersion,connectionState,degradeReason}`。
+- agentsbb 可观测：`agentsbb doctor` 输出保留原 `rongcloud bridge: ok` 行（发布门禁依赖），新增 hub 段；`agentsbb status --output json` 可增 additive 字段 `rc_hub:{enabled,attached,pid,hubVersion,protocolVersion,connectionState,degradeReason}`（不改旧字段）。
 
 ## 9. 安全与资源上限（冻结默认值）
 
@@ -332,7 +331,7 @@ v6 §4.6 初始 12 个，其中 `token_mismatch` 在 S1 评审修订中移除（
 1. **token 获取幂等/在线影响**：同一 userId 连续/并发的 `session/init` 与 `user/getToken`（或现行 token 接口）是否返回同一 token、是否不踢在线连接；记录返回字段、连接状态与 REST publish 可达性。
 2. **token 刷新/轮换恢复路径**：`auth_failed` → 单飞取新 token → `updateToken` 成功/失败两条路径；多客户端并发 refresh 最终仅 1 条 bridge 连接；同 token 重试一次后仍 `auth_failed` → `token_rejected` 降级轮询，无循环；旧 token 再登录被拒行为。（2026-12-22 勘误：`auth_failed` 判定的融云错误码表尚未权威，S4 POC 须用无效/过期 token 真机实测收敛码表并附证据，见 §14.2）
 3. **hub 不调用 server**：抓包/日志确认 token 获取只来自客户端。
-4. **共享连接观测**：同机 agentsbb N agent + xuangene daemon 仅 1 个 bridge；`xuangene_team` 不到 agentsbb 客户端；回显/去重/会话队列与旧 sidecar 对比等价。
+4. **共享连接观测**：同机 agentsbb N agent 仅 1 个 bridge；回显/去重/会话队列与旧 sidecar 对比等价。
 5. 其余按 v6 §11.7（session/init 幂等、REST publish 字段、离线补投、重复 UID、连通延迟/内存基线、断网 1h 重连、跨机多设备槽位/同步）。
 
 ## 13. v6 §13.3 / §14 回填（已同步 v6 §13.4/§14；multica 仅改设计文档）
@@ -340,9 +339,9 @@ v6 §4.6 初始 12 个，其中 `token_mismatch` 在 S1 评审修订中移除（
 - §14 第 1 项（hub 形态）：已定——独立 `agentsbb-rc-hub[.exe]`，agentsbb module 唯一实现；`agentsbb` 内嵌 bridge 仅用于旧 sidecar 回退路径，hub 不内嵌；归档/安装目录同放 `agentsbb-rc-hub` + `agentsbb-rongcloud-bridge`；见本文件 §2.4。
 - §14 第 2 项（Windows/Unix IPC）：已定——`go-winio` + `x/sys/unix`（批准）；见 §2.3/§9。
 - §14 第 3 项（token 刷新责任）：已定——hub 不调 server API，客户端取/刷新；`updateToken` 状态门控与同 token 单次重试语义见 §6.1/§10。
-- §14 第 4 项（loop.go 对齐与订阅集合）：已定——见 §5.1/§7（11 项并集注册；agentsbb 订阅 10 项，xuangene 订阅 `xuangene_team`）。
+- §14 第 4 项（loop.go 对齐与订阅集合）：已定——见 §5.1/§7（10 项并集注册；agentsbb 订阅 10 项）。
 - §14 第 5/6 项（SLO/控台）：仍待用户/运维输入，不阻塞 S1/S2；POC 增项见 §12。
-- 平台/CI/依赖/归档/开关/CLI/错误码/生命周期等按 v6 §13.1–13.2 执行；bridge 6 平台可行性结论：现有 `build-exe.mjs` 为宿主平台原生 Node SEA 构建（不可交叉编译），故 windows-amd64、linux-amd64、linux-arm64、darwin-arm64 4 平台可产 bridge（与 agentsbb release 4 平台一致）；xuangene 归档其余 2 平台（windows-arm64、darwin-amd64）只放 xuangene CLI，不放 hub/bridge，manifest 标 `rc_hub: unavailable`，CLI 纯轮询。xuangene-release 需增加原生平台构建 job（生成 bridge/hub）与 package 聚合；hub 可由 server module 交叉编译（CGO=0）。
+- 平台/CI/依赖/归档/开关/CLI/错误码/生命周期等按 v6 §13.1–13.2 执行；bridge 6 平台可行性结论：现有 `build-exe.mjs` 为宿主平台原生 Node SEA 构建（不可交叉编译），故 windows-amd64、linux-amd64、linux-arm64、darwin-arm64 4 平台可产 bridge（与 agentsbb release 4 平台一致）；hub 可由 server module 交叉编译（CGO=0）。
 - 错误码数量与修订：v6 §4.6 初始 12 个（非 11）；S1 评审移除 `token_mismatch`（改状态门控，v1 不返回）并 +3 追加 = 14 个（见 §10）；另新增 §6.2 本地控制通道（仅凭 `hub.token` 的 status/shutdown）、`--bridge-path` 可选解析（§2.4/§8.2）、`helloTokenKept`/`tokenAdopted` 计数。
 
 ## 14. 勘误（2026-12-22，评审：小s + 小王）

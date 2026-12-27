@@ -634,7 +634,7 @@ func (h *hubBridge) Close() error {
 
 // ---- status / doctor snapshot ----
 
-// rcHubStatus mirrors xuangene's additive rc_hub JSON shape (§8.4).
+// rcHubStatus is the additive rc_hub JSON shape (§8.4).
 type rcHubStatus struct {
 	Enabled         bool   `json:"enabled"`
 	Attached        bool   `json:"attached"`

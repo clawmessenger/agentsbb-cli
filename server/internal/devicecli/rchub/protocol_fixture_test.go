@@ -34,7 +34,6 @@ type specDoc struct {
 	Env                   map[string]string `json:"env"`
 	AllowedSubscriptions  []string          `json:"allowedSubscriptions"`
 	AgentsbbSubscriptions []string          `json:"agentsbbSubscriptions"`
-	XuangeneSubscriptions []string          `json:"xuangeneSubscriptions"`
 	RPCMethods            []string          `json:"rpcMethods"`
 	ControlMethod         string            `json:"controlMethod"`
 	ControlOps            []string          `json:"controlOps"`
@@ -562,11 +561,8 @@ func TestSpecFrozenConstants(t *testing.T) {
 	wantEnv := map[string]string{
 		"hubDir":             "RC_HUB_DIR",
 		"agentsbbSwitch":     "AGENTSBB_RC_HUB",
-		"xuangeneSwitch":     "XUANGENE_RC_HUB",
 		"agentsbbHubPath":    "AGENTSBB_RC_HUB_PATH",
-		"xuangeneHubPath":    "XUANGENE_RC_HUB_PATH",
 		"agentsbbBridgePath": "AGENTSBB_BRIDGE_PATH",
-		"xuangeneBridgePath": "XUANGENE_BRIDGE_PATH",
 	}
 	if !reflect.DeepEqual(spec.Env, wantEnv) {
 		t.Fatalf("env names drift: %v", spec.Env)
@@ -574,16 +570,13 @@ func TestSpecFrozenConstants(t *testing.T) {
 	wantAllowed := []string{
 		"RC:TxtMsg", "command", "card_message", "card_update", "card_action",
 		"chat_stream", "chat_stream_chunk", "chat_stop", "chat_stop_result",
-		"file_message", "xuangene_team",
+		"file_message",
 	}
 	if !reflect.DeepEqual(spec.AllowedSubscriptions, wantAllowed) {
 		t.Fatalf("allowedSubscriptions drift: %v", spec.AllowedSubscriptions)
 	}
-	if want := wantAllowed[:10]; !reflect.DeepEqual(spec.AgentsbbSubscriptions, want) {
+	if !reflect.DeepEqual(spec.AgentsbbSubscriptions, wantAllowed) {
 		t.Fatalf("agentsbbSubscriptions drift: %v", spec.AgentsbbSubscriptions)
-	}
-	if !reflect.DeepEqual(spec.XuangeneSubscriptions, []string{"xuangene_team"}) {
-		t.Fatalf("xuangeneSubscriptions drift: %v", spec.XuangeneSubscriptions)
 	}
 	if !reflect.DeepEqual(spec.RPCMethods, []string{"ping", "sendPrivate", "sendMessageTo", "updateToken"}) {
 		t.Fatalf("rpcMethods drift: %v", spec.RPCMethods)
@@ -674,7 +667,7 @@ func TestProtocolDocumentContainsFrozenContract(t *testing.T) {
 		"agentsbb-rc-hub serve --dir", "hub.lock", "hub.json", "hub.token", "hub.log",
 		"0700", "0600", "SO_PEERCRED", "ImpersonateNamedPipeClient",
 		"go-winio", "golang.org/x/sys/unix",
-		"AGENTSBB_RC_HUB", "XUANGENE_RC_HUB", "hub_busy",
+		"AGENTSBB_RC_HUB", "hub_busy",
 	)
 	for _, n := range needles {
 		if !strings.Contains(doc, n) {
@@ -991,9 +984,6 @@ func TestEventFixtures(t *testing.T) {
 				}
 				if !validJSONObjectContent(content, int(spec.Limits["contentMaxBytes"])) {
 					t.Fatalf("message content is not a JSON object string: %q", content)
-				}
-				if c.Name == "message-xuangene-team" && !strings.Contains(content, `"kind":"team"`) {
-					t.Fatalf("xuangene_team envelope not preserved in content: %q", content)
 				}
 				ts, ok := strField(params["receivedAt"])
 				if !ok {

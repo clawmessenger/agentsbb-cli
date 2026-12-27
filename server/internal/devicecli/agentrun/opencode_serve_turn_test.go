@@ -178,12 +178,9 @@ func TestOpencodeServeTurnProcessLifecycleAndFallback(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", t.TempDir())
 	t.Setenv("AGENTSBB_OPENCODE_SERVER", "")
-	t.Setenv("CLAWMESSENGER_OPENCODE_SERVER", "")
 	t.Setenv("AGENTSBB_OPENCODE_FULL_CONFIG", "0")
-	t.Setenv("CLAWMESSENGER_OPENCODE_FULL_CONFIG", "")
 	t.Setenv("OPENCODE_CONFIG", "")
 	t.Setenv("AGENTSBB_OPENCODE_CONFIG", "")
-	t.Setenv("CLAWMESSENGER_OPENCODE_CONFIG", "")
 	t.Setenv("OPENCODE_SERVER_PASSWORD", "strip-me")
 	if err := os.MkdirAll(filepath.Join(xdg, "opencode"), 0o755); err != nil {
 		t.Fatal(err)

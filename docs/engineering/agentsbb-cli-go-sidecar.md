@@ -22,8 +22,7 @@
 
 ## 第二步进展
 
-- 已迁移设备状态目录：~/.agentsbb（首次运行从 ~/.clawmessenger 迁移，保留
-  AGENTSBB_HOME / CLAWMESSENGER_HOME 覆盖与 machine_id / credentials.json 兼容）。
+- 设备状态目录：~/.agentsbb（支持 AGENTSBB_HOME 覆盖，保留 machine_id / credentials.json 兼容）。
 - 已迁移配对与凭据 HTTP 客户端：注册 /api/ai/register、领取
   /api/claw/pairing/{ticket}/claim、刷新 /api/claw/refresh-token/{nodeId}、设备码
   配对 /api/claw/pairing/device（创建+轮询）。
@@ -277,24 +276,7 @@
     - hub 侧 `bridgeSupervisor`（`server/cmd/agentsbb-rc-hub/supervisor.go`）：管理 **hub ↔ 融云 sidecar** 的桥连接，退避按 `rc-hub-protocol.md` §14.2：attempt 1..7 = 0.5/1/2/4/8/16/30s，attempt 8 = 60s，attempt 9+ = 120s 封顶，除 120s 档外 ±20% 抖动；sidecar 由 hub 设 `AGENTSBB_BRIDGE_MANAGED=1`，连接生命周期由 hub 独占。agentsbb 普通 `run` 走 hub 时不再自己连融云。
     - agentsbb 客户端侧 `hubBridge` reattach loop（`server/cmd/agentsbb/rc_hub.go` 的 `rcHubReconnectDelay`，`rc-hub-protocol.md` §14.4，§8.1.6 澄清）：管理 **agentsbb ↔ hub** 的 IPC attach/会话掉线后重连：指数档 attempt 1..7 = 0.5/1/2/4/8/16/30s，±20% 乘法 jitter（uniform [0.8,1.2]，上限 30s）；attempt ≥8 为 60s 稳态（无 jitter）；快速失败（单次尝试 <5s 失败，含 dial/hello 错误/ensure 立即 exit 3；等待 ensure 预算耗尽的超时不快）连续计数 `fastFail`：`fastFail>=5` 后下一次及后续直接进 60s 稳态（跳过未到的指数档）；进入 60s 稳态 warn（含 attempt/间隔），之后每次 60s 重试可 warn；非快速失败或 attach 成功清零 `fastFail`，成功清零 attempt 回 0.5s。致命 reason（`protocol_mismatch`/`invalid_config`/`token_rejected`）关闭连接并回退旧 sidecar。两层各自推进，互不共享 attempt。
   - hub bridge 复用 `ConnectTransport`（token 刷新语义）；`waitConnected` 先看 hello/client 当前 state（已 connected 的 hub 直接返回）；从 auth_failed 经 `updateToken` 恢复时按 `updateToken` 返回的 `connecting` 跳过 hello 快照遗留的旧 `auth_failed` 事件，再等 connected/auth_failed 终态。事件路径同 token `auth_failed` 单飞 `updateToken` 一次仍失败：不 `closeDone`（避免 daemon 重启循环），置会话 `tokenRejected` 标记，此后 `auth_failed` 不再重复日志/不再 `updateToken`，发送接口返回 `token rejected` 明确错误；connected 事件、reattach 成功或 attach 成功时统一清零 `attemptedTokens` 与 `tokenRejected`（恢复发送与下一次 auth_failed 重试机会）。attach 阶段同 token 重试失败仍返回 `DegradeError(token_rejected)` 回退旧 sidecar。任何降级只记日志 `rc-hub degraded reason=... falling back to per-process sidecar`，不阻塞旧路径。
-  - `doctor` 保留原 `rongcloud bridge: ok` 行，新增 `rc hub: enabled=... attached=... pid=... hubVersion=... protocolVersion=... connectionState=... degradeReason=...`；`status --output json` 为 S3b 新增 JSON 形态（node/server/token present|missing/daemon/rc_hub；旧 `status` 仅 text、text 输出保持不变）。不输出 token/appKey/content。探测走 hub control `status`（免融云凭据）；`attached` 语义为 control status 可达。`degradeReason` 覆盖 attach/ensure/握手降级；已 attach 时 `connectionState==auth_failed` → `degradeReason=token_rejected`（xuangene §1.5 新标记映射），其余会话状态看 `connectionState`。
+  - `doctor` 保留原 `rongcloud bridge: ok` 行，新增 `rc hub: enabled=... attached=... pid=... hubVersion=... protocolVersion=... connectionState=... degradeReason=...`；`status --output json` 为 S3b 新增 JSON 形态（node/server/token present|missing/daemon/rc_hub；旧 `status` 仅 text、text 输出保持不变）。不输出 token/appKey/content。探测走 hub control `status`（免融云凭据）；`attached` 语义为 control status 可达。`degradeReason` 覆盖 attach/ensure/握手降级；已 attach 时 `connectionState==auth_failed` → `degradeReason=token_rejected`，其余会话状态看 `connectionState`。
   - hub 模式下 hub supervisor 向 sidecar 传 `AGENTSBB_BRIDGE_MANAGED=1`（sidecar 不自行重连，S3a 回归）；standalone 未设置行为不变。本 PR 未改 `packages/agentsbb-sidecar`（TS diff 为空）。
   - 测试：`rchubattach/attach_test.go`（开关/hello/auth 刷新/updateToken/protocol mismatch/hello 业务错误短路 ensure 且 spawn=0/Unix 可执行位校验/ensure 无凭据 argv/ensure 失败降级/probe）、`cmd/agentsbb/rc_hub_test.go`（开关+§14.4 退避 1..8 档与 jitter/fastFail 触发与清零、status 脱敏/probe/auth_failed→token_rejected、appKey 缓存、已 connected hub attach、运行期二次 auth_failed 单次日志+不再 updateToken+发送报错、真实 hub+fake bridge 联调、auth_failed 降级回退、开关关旧路径回归）、`state/state_test.go`（supervisor 合并写入/Go Save 保留/损坏不覆盖/并发）、`supervisor/supervisor_test.go`（节点凭据写回 keystore 统一账号字段）。真实融云 sidecar SEA 联调属 S4 POC（当前证据为 fake bridge + 真实 hub）。
 
-## xuangene CLI ↔ agentsbb_cli 协作章节
-
-- `xuangene/` 是独立 Go module（module path `github.com/xuangene/xuangene/server`），
-  与 `server/` 各自独立 `go build`/`go test`；禁止跨 module import，`xuangene/internal/depguard`
-  用完整 module path 白名单把门禁纳入 `xuangene-ci.yml`。
-- `legacycli`、`packages/agentsbb-sidecar`、`server/` 在 P0 保持零改动；P0 不带
-  sidecar，不改归档单文件契约与 multica 的安装/自更新实现。
-- 共享边界的约定（消息长度 4000、shellguard 危险命令校验、ResumeUnsafeFailure、
-  SourceContextMaxAgent*、协议文案/命令树、task golden）通过“同测试向量/同 fixture +
-  checksum/两端断言”保持一致；改动任一侧需同步另一侧并更新 checksum。
-- 分支与 review：`xuangene/**` 与 `.github/workflows/xuangene-ci.yml` 过渡期双 owner
-  （agentsbb-cli team + 迁移负责人 + multica owner）；发布脚本 `xuangene/scripts/`
-  加 release owner；具体 GitHub handle 见 `.github/CODEOWNERS`（待确认占位）。
-- 统一版本/tag `agentsbb-vX.Y.Z` 与发布流程见 `xuangene/RELEASE.md`；CI 只产
-  xuangene-cli artifact，发布机执行 `-Publish`。
-- fixture/验收基线：10 个 task golden、4 份 team_protocol 文本、issue 字段 fixture
-  均在 `xuangene/cmd/xuangene/testdata/`，sha256 锁定；刷新流程见 `xuangene/README.md`。

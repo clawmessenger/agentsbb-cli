@@ -43,8 +43,8 @@ const CUSTOM_MESSAGE_TYPES: ReadonlyArray<readonly [string, boolean, boolean]> =
 
 const CUSTOM_TYPE_NAME_MAX_CHARS = 32;
 
-// Hub clients (agentsbb-rc-hub / xuangene) may pass an explicit custom type
-// list; omitted keeps the legacy 9 types exactly as before.
+// Hub clients (agentsbb-rc-hub) may pass an explicit custom type list;
+// omitted keeps the default 9 types exactly as before.
 function resolveCustomTypes(value: unknown): ReadonlyArray<readonly [string, boolean, boolean]> {
   if (value === undefined) return CUSTOM_MESSAGE_TYPES;
   if (!Array.isArray(value)) throw new Error("connect customTypes must be an array");

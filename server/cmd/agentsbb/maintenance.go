@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -18,33 +16,6 @@ import (
 	"github.com/clawmessenger/agentsbb-cli/server/internal/devicecli/selfupdate"
 	"github.com/spf13/cobra"
 )
-
-func handleLegacyCompatForwarding() {
-	if runtime.GOOS != "windows" {
-		return
-	}
-	exe, err := os.Executable()
-	if err != nil || !install.IsLegacyExeName(exe, runtime.GOOS) {
-		return
-	}
-	sibling := filepath.Join(filepath.Dir(exe), "agentsbb.exe")
-	if _, err := os.Stat(sibling); err != nil {
-		return
-	}
-	fmt.Fprint(os.Stderr, "警告：clawmessenger 命令已更名为 agentsbb，本入口将在未来一至两个版本移除。\n"+
-		"Warning: the 'clawmessenger' command has been renamed to 'agentsbb'; this shim will be removed in an upcoming release.\n")
-	forwarded := exec.Command(sibling, os.Args[1:]...)
-	forwarded.Stdin = os.Stdin
-	forwarded.Stdout = os.Stdout
-	forwarded.Stderr = os.Stderr
-	if err := forwarded.Run(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			os.Exit(exitErr.ExitCode())
-		}
-		os.Exit(1)
-	}
-	os.Exit(0)
-}
 
 func runStartupMaintenance() (string, *install.InstallResult) {
 	if strings.TrimSpace(os.Getenv("AGENTSBB_DISABLE_STARTUP_MAINTENANCE")) != "" {
@@ -67,9 +38,6 @@ func runStartupMaintenance() (string, *install.InstallResult) {
 	}
 	selfupdate.CleanupStaleBackups(exe, 1)
 	installNote := install.EnsureInstalled()
-	if install.IsLegacyExeName(exe, runtime.GOOS) {
-		_, _ = install.TakeOverLegacy(daemon.DefaultPaths(), daemon.StartOptions{})
-	}
 	return stagedVersion, installNote
 }
 

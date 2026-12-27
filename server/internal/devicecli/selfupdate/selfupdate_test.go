@@ -16,7 +16,6 @@ import (
 func TestVersionAndPlatformHelpers(t *testing.T) {
 	cases := map[string]string{
 		"agentsbb-v1.3.93":     "1.3.93",
-		"clawmessenger-v1.2.3": "1.2.3",
 		"release-2.0.1-hotfix": "2.0.1",
 		"agentsbb-v10.20.30":   "10.20.30",
 	}

@@ -36,12 +36,6 @@ var releaseAssetNames = []string{
 	"agentsbb-linux-arm64",
 	"agentsbb-linux-daemon-scripts.tar.gz",
 	"agentsbb-darwin-arm64",
-	"clawmessenger-windows-x64.exe",
-	"clawmessenger-windows-x64-daemon-scripts.zip",
-	"clawmessenger-linux-x64",
-	"clawmessenger-linux-arm64",
-	"clawmessenger-linux-daemon-scripts.tar.gz",
-	"clawmessenger-darwin-arm64",
 	"SHA256SUMS",
 }
 
@@ -62,9 +56,6 @@ type ReleaseInfo struct {
 
 func UpdateAPIBase() string {
 	custom := strings.TrimSpace(os.Getenv("AGENTSBB_UPDATE_API"))
-	if custom == "" {
-		custom = strings.TrimSpace(os.Getenv("CLAWMESSENGER_UPDATE_API"))
-	}
 	if custom != "" {
 		return strings.TrimRight(custom, "/")
 	}
@@ -73,9 +64,6 @@ func UpdateAPIBase() string {
 
 func UpdateWebBase() string {
 	custom := strings.TrimSpace(os.Getenv("AGENTSBB_UPDATE_WEB"))
-	if custom == "" {
-		custom = strings.TrimSpace(os.Getenv("CLAWMESSENGER_UPDATE_WEB"))
-	}
 	if custom != "" {
 		return strings.TrimRight(custom, "/")
 	}
@@ -83,7 +71,7 @@ func UpdateWebBase() string {
 }
 
 func UpdateToken() string {
-	for _, key := range []string{"AGENTSBB_UPDATE_TOKEN", "CLAWMESSENGER_UPDATE_TOKEN", "GITHUB_TOKEN"} {
+	for _, key := range []string{"AGENTSBB_UPDATE_TOKEN", "GITHUB_TOKEN"} {
 		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
 			return value
 		}
@@ -92,13 +80,13 @@ func UpdateToken() string {
 }
 
 var versionFromTagPattern = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
-var legacyTagPrefixPattern = regexp.MustCompile(`^(agentsbb|clawmessenger)-v?`)
+var tagPrefixPattern = regexp.MustCompile(`^agentsbb-v?`)
 
 func VersionFromTag(tag string) string {
 	if match := versionFromTagPattern.FindStringSubmatch(tag); match != nil {
 		return match[1]
 	}
-	return legacyTagPrefixPattern.ReplaceAllString(tag, "")
+	return tagPrefixPattern.ReplaceAllString(tag, "")
 }
 
 // CompareVersions compares dotted versions, ignoring any -prerelease suffix.

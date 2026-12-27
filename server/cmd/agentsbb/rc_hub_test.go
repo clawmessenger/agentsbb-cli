@@ -268,7 +268,7 @@ func TestProbeRCHubStatusWithInProcessHub(t *testing.T) {
 		t.Fatalf("rc_hub = %#v", decoded["rc_hub"])
 	}
 
-	// auth_failed with no other degrade reason maps to token_rejected (xuangene 鎼?.6).
+	// auth_failed with no other degrade reason maps to token_rejected (§8.4).
 	bridge.events <- rchub.BridgeEvent{State: rchub.StateAuthFailed, Reason: rchub.ReasonAuthFailed, Code: 20005, HasCode: true}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -708,13 +708,13 @@ func main() {
 		case "connect":
 			token, _ := params["token"].(string)
 			cts, _ := params["customTypes"].([]interface{})
-			hasTeam := false
+			hasFileMessage := false
 			for _, ct := range cts {
-				if arr, ok := ct.([]interface{}); ok && len(arr) == 3 && arr[0] == "xuangene_team" && arr[1] == true && arr[2] == true {
-					hasTeam = true
+				if arr, ok := ct.([]interface{}); ok && len(arr) == 3 && arr[0] == "file_message" && arr[1] == true && arr[2] == true {
+					hasFileMessage = true
 				}
 			}
-			appendFile(os.Getenv("FAKE_BRIDGE_LOG"), fmt.Sprintf("connect token=%s cts=%d team=%v", token, len(cts), hasTeam))
+			appendFile(os.Getenv("FAKE_BRIDGE_LOG"), fmt.Sprintf("connect token=%s cts=%d file=%v", token, len(cts), hasFileMessage))
 			if token == "bad-token" {
 				emit(map[string]interface{}{"type": "response", "id": id, "ok": false, "error": map[string]interface{}{"code": "bridge_error", "message": "imlib connect failed: 20005 token invalid"}})
 				continue
@@ -850,7 +850,7 @@ func TestRCHubAttachRealHubWithFakeBridge(t *testing.T) {
 	if got := waitFileContains(t, envFile, "1", 5*time.Second); strings.TrimSpace(got) != "1" {
 		t.Fatalf("hub bridge AGENTSBB_BRIDGE_MANAGED=%q, want 1", got)
 	}
-	waitFileContains(t, logFile, "connect token=good-token cts=10 team=true", 5*time.Second)
+	waitFileContains(t, logFile, "connect token=good-token cts=9 file=true", 5*time.Second)
 
 	sendCtx, sendCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer sendCancel()
@@ -955,7 +955,7 @@ func TestLegacyPathWhenSwitchDisabled(t *testing.T) {
 	if entries, err := os.ReadDir(hubRoot); err == nil && len(entries) > 0 {
 		t.Fatalf("legacy path created hub dirs: %v", entries)
 	}
-	waitFileContains(t, logFile, "connect token=good-token cts=0 team=false", 5*time.Second)
+	waitFileContains(t, logFile, "connect token=good-token cts=0 file=false", 5*time.Second)
 	sendCtx, sendCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer sendCancel()
 	if err := bridge.SendPrivate(sendCtx, "u_2002", "RC:TxtMsg", `{"content":"hi"}`); err != nil {

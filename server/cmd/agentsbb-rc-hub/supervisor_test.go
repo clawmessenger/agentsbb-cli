@@ -112,13 +112,13 @@ func main() {
 			rpcLog("s", "connect")
 			token, _ := r.Params["token"].(string)
 			cts, _ := r.Params["customTypes"].([]interface{})
-			hasTeam := false
+			hasFileMessage := false
 			for _, ct := range cts {
-				if arr, ok := ct.([]interface{}); ok && len(arr) == 3 && arr[0] == "xuangene_team" && arr[1] == true && arr[2] == true {
-					hasTeam = true
+				if arr, ok := ct.([]interface{}); ok && len(arr) == 3 && arr[0] == "file_message" && arr[1] == true && arr[2] == true {
+					hasFileMessage = true
 				}
 			}
-			if len(cts) != 10 || !hasTeam {
+			if len(cts) != 9 || !hasFileMessage {
 				respondErr(r.ID, "missing customTypes")
 				rpcLog("e", "connect")
 				continue

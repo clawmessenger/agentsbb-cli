@@ -73,7 +73,6 @@ func pairIdempotencyKey(ticket, machineID string) string {
 }
 
 func main() {
-	handleLegacyCompatForwarding()
 	state.EnsureStateHome()
 	if legacycli.RunPreparationHelperIfRequested() {
 		return

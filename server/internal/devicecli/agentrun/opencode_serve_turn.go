@@ -63,9 +63,6 @@ func envFlagSet(value string) bool {
 func OpencodeServerEnabled() bool {
 	raw := strings.TrimSpace(os.Getenv("AGENTSBB_OPENCODE_SERVER"))
 	if raw == "" {
-		raw = strings.TrimSpace(os.Getenv("CLAWMESSENGER_OPENCODE_SERVER"))
-	}
-	if raw == "" {
 		return true
 	}
 	switch strings.ToLower(raw) {
@@ -118,13 +115,9 @@ func serveEnvCaseInsensitive() bool { return os.PathSeparator == '\\' }
 func openCodeServeEnv(baseEnv []string, opts TurnOptions) []string {
 	env := append([]string(nil), baseEnv...)
 	fullRaw := envLookup(env, "AGENTSBB_OPENCODE_FULL_CONFIG")
-	if fullRaw == "" {
-		fullRaw = envLookup(env, "CLAWMESSENGER_OPENCODE_FULL_CONFIG")
-	}
 	fullConfig := envFlagSet(fullRaw)
 	userManaged := envLookup(env, "OPENCODE_CONFIG") != "" ||
-		envLookup(env, "AGENTSBB_OPENCODE_CONFIG") != "" ||
-		envLookup(env, "CLAWMESSENGER_OPENCODE_CONFIG") != ""
+		envLookup(env, "AGENTSBB_OPENCODE_CONFIG") != ""
 	lean := opts.Lean
 	terse := !opts.Lean && opts.Terse
 	if !fullConfig && (lean || terse || !userManaged) {

@@ -180,8 +180,8 @@ const exePath = join(distDir, isWindows ? `${exeName}.exe` : exeName);
 // 1. Bundle to a single CJS file (SEA entry must be CommonJS).
 //
 // 版本号在这里注入（等价于 Go 的 -ldflags -X）：`--version` 显式指定，否则取
-// 环境变量 AGENTSBB_VERSION（过渡期兼容旧名 CLAWMESSENGER_VERSION），最后退回
-// package.json。发布流水线在 tag 上传 AGENTSBB_VERSION，于是 exe 里编进去的
+// 环境变量 AGENTSBB_VERSION，最后退回 package.json。发布流水线在 tag 上传
+// AGENTSBB_VERSION，于是 exe 里编进去的
 // 版本就是 tag 的版本 —— 不需要有人记得手改 src/version.ts（那正是「上报的
 // 版本和实际装的不一致」的来源）。
 //
@@ -189,12 +189,7 @@ const exePath = join(distDir, isWindows ? `${exeName}.exe` : exeName);
 // 归一成 x.y.z 并**拒绝**任何不是 x.y.z 的输入：一个编错版本的包会让设备每次
 // 「升级成功」都被自己判成 restart_failed，而管理端看不出原因（审查报告 S1）。
 const pkg = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8"));
-// 双读用数组 + find，而不是 `a ?? b || c`：`??` 与 `||` 混用是语法错误，而且
-// 空字符串（CI 里 `AGENTSBB_VERSION=""` 这种）该当成「没设」而不是「版本是空」。
-// TODO(rebrand-retire): 双读过渡，移除 CLAWMESSENGER_VERSION 于 v1.6+
-const envVersion = [process.env.AGENTSBB_VERSION, process.env.CLAWMESSENGER_VERSION]
-  .map((value) => (value ?? "").trim())
-  .find((value) => value !== "");
+const envVersion = (process.env.AGENTSBB_VERSION ?? "").trim() || undefined;
 const rawVersion = (opt("--version", envVersion ?? pkg.version) || pkg.version).trim();
 const versionMatch = rawVersion.match(/(\d+\.\d+\.\d+)/);
 const injectedVersion = versionMatch ? versionMatch[1] : "";

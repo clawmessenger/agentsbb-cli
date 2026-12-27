@@ -8,8 +8,7 @@ import (
 	"testing"
 )
 
-func TestEnvCompatNewWinsIncludingEmpty(t *testing.T) {
-	t.Setenv("CLAWMESSENGER_SUPERVISED", "1")
+func TestEnvCompatReadsAgentsBB(t *testing.T) {
 	t.Setenv("AGENTSBB_SUPERVISED", "0")
 	if isSupervisedChild() {
 		t.Fatal("new empty/false value must shadow legacy value")
@@ -43,7 +42,6 @@ func TestSupervisedAndOpsScopeGuards(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("AGENTSBB_HOME", dir)
 	t.Setenv("AGENTSBB_SUPERVISED", "1")
-	t.Setenv("CLAWMESSENGER_SUPERVISED", "0")
 	stopMsg := supervisedSelfKillRejection("stop")
 	if !strings.Contains(stopMsg, "`agentsbb stop` 不能在智能体自己的进程里执行") {
 		t.Fatalf("stop self-kill rejection = %q", stopMsg)

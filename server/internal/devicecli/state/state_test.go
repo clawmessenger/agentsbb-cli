@@ -12,7 +12,6 @@ import (
 func TestEnsureStateHomeCreatesDir(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("AGENTSBB_HOME", filepath.Join(dir, "home"))
-	t.Setenv("CLAWMESSENGER_HOME", "")
 	home := EnsureStateHome()
 	if home != filepath.Join(dir, "home") {
 		t.Fatalf("home = %q", home)
@@ -37,7 +36,6 @@ func TestMachineIDStableAndNumeric(t *testing.T) {
 func TestKeystoreSaveLoadAndServerMigration(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("AGENTSBB_HOME", dir)
-	t.Setenv("CLAWMESSENGER_HOME", "")
 	ks := &Keystore{Path: filepath.Join(dir, "credentials.json")}
 	if err := ks.Save(StoredCredentials{
 		NodeID: "node-1", Token: "tok", CredentialID: "cred-1", DeviceSecret: "sec",

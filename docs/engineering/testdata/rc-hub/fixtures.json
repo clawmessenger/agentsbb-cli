@@ -50,8 +50,7 @@
           "auth": "hub-secret-fixture",
           "subscribe": [
             "RC:TxtMsg",
-            "card_message",
-            "xuangene_team"
+            "card_message"
           ]
         }
       },
@@ -76,7 +75,7 @@
         "params": {
           "protocolVersion": 1,
           "client": {
-            "name": "xuangene",
+            "name": "agentsbb",
             "version": "2.0.0",
             "pid": 23456
           },
@@ -245,7 +244,7 @@
         "params": {
           "protocolVersion": 1,
           "client": {
-            "name": "xuangene",
+            "name": "agentsbb",
             "version": "2.0.0",
             "pid": 23456
           },
@@ -254,7 +253,7 @@
           "token": "rc-token-B",
           "auth": "hub-secret-fixture",
           "subscribe": [
-            "xuangene_team"
+            "card_message"
           ]
         }
       },
@@ -1161,22 +1160,6 @@
       }
     },
     {
-      "name": "message-xuangene-team",
-      "frame": {
-        "event": "message",
-        "params": {
-          "objectName": "xuangene_team",
-          "fromUserId": "u_2002",
-          "toUserId": "u_1001",
-          "targetId": "u_1001",
-          "conversationType": 1,
-          "messageUId": "MU-2",
-          "content": "{\"kind\":\"team\",\"v\":1,\"targetDaemonId\":\"d1\",\"messageId\":\"m1\"}",
-          "receivedAt": "2026-12-22T12:00:02Z"
-        }
-      }
-    },
-    {
       "name": "message-card-message",
       "frame": {
         "event": "message",
@@ -1399,14 +1382,6 @@
         "subscriptions": [
           "RC:TxtMsg",
           "card_message"
-        ]
-      },
-      {
-        "name": "xuangene",
-        "version": "2.0.0",
-        "pid": 23456,
-        "subscriptions": [
-          "xuangene_team"
         ]
       }
     ],

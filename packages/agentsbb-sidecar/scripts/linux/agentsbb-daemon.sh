@@ -65,8 +65,7 @@ done
 
 # ---------------------------------------------------------------- 常量与工具
 
-# 过渡期双读：旧 supervisor 传旧名 CLAWMESSENGER_HOME。TODO(rebrand-retire): 移除于 v1.6+
-STATE_DIR="${AGENTSBB_HOME:-${CLAWMESSENGER_HOME:-$HOME/.agentsbb}}"
+STATE_DIR="${AGENTSBB_HOME:-$HOME/.agentsbb}"
 LOG_DIR="${STATE_DIR}/logs"
 PID_FILE="${STATE_DIR}/supervisor.pid"
 
@@ -126,11 +125,6 @@ resolve_exe() {
   for p in "$HOME/.local/bin/agentsbb" "/usr/local/bin/agentsbb" "/usr/bin/agentsbb"; do
     if [ -x "$p" ]; then printf '%s\n' "$p"; return 0; fi
   done
-  # 过渡期兜底：旧安装位置的 exe 仍可用（接管完成前）。
-  # TODO(rebrand-retire): 旧路径兜底移除于 v1.6+
-  for p in "$HOME/.local/bin/clawmessenger" "/usr/local/bin/clawmessenger" "/usr/bin/clawmessenger"; do
-    if [ -x "$p" ]; then printf '%s\n' "$p"; return 0; fi
-  done
   die "找不到 agentsbb。请先在这台设备上执行 agentsbb pair，或用 --exe <路径> 指定。"
 }
 
@@ -160,12 +154,10 @@ pid_alive() { kill -0 "$1" 2>/dev/null; }
 
 # supervisor 的 argv 是 `agentsbb run`；它拉起的 agent 子进程是
 # `agentsbb run --agent <名字>`。两者只能靠命令行特征区分。
-# 过渡期双名单：升级交换可能把新 exe 落在旧文件名 clawmessenger 下运行，
-# 匹配必须两个名字都认。TODO(rebrand-retire): 旧名匹配移除于 v1.6+
 is_supervisor_cmd() {
   local c="$1"
-  case "$c" in *agentsbb-daemon*|*clawmessenger-daemon*) return 1 ;; esac
-  case "$c" in *agentsbb*|*clawmessenger*) ;; *) return 1 ;; esac
+  case "$c" in *agentsbb-daemon*) return 1 ;; esac
+  case "$c" in *agentsbb*) ;; *) return 1 ;; esac
   case " ${c} " in *" run "*)          ;; *) return 1 ;; esac
   case "$c" in *--agent*)              return 1 ;; esac
   return 0
@@ -205,8 +197,7 @@ list_agent_children() {
     pid="${d#/proc/}"
     c="$(cmdline_of "$pid")"
     [ -n "$c" ] || continue
-    # 过渡期双名单：TODO(rebrand-retire) 旧名匹配移除于 v1.6+
-    case "$c" in *agentsbb*|*clawmessenger*) ;; *) continue ;; esac
+    case "$c" in *agentsbb*) ;; *) continue ;; esac
     case "$c" in *--agent*)       ;; *) continue ;; esac
     printf '%s %s\n' "$pid" "$c"
   done

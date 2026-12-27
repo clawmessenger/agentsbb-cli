@@ -11,14 +11,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// envCompat reads AGENTSBB_<name> first and falls back to the legacy
-// CLAWMESSENGER_<name> spelling. A present new variable wins even when empty,
-// matching JavaScript's nullish-coalescing semantics.
+// envCompat reads AGENTSBB_<name>.
 func envCompat(name string) string {
-	if value, ok := os.LookupEnv("AGENTSBB_" + name); ok {
-		return value
-	}
-	return os.Getenv("CLAWMESSENGER_" + name)
+	return os.Getenv("AGENTSBB_" + name)
 }
 
 func isSupervisedChild() bool {

@@ -1,7 +1,4 @@
-# CODEOWNERS — xuangene CLI / agentsbb_cli ownership
-/xuangene/                              @18739975808 @quukk
-/.github/workflows/xuangene-ci.yml      @18739975808 @quukk
-/xuangene/scripts/                      @18739975808 @quukk
+# CODEOWNERS — agentsbb CLI ownership
 /server/                                @18739975808 @quukk
 /packages/agentsbb-sidecar/             @18739975808 @quukk
 /.github/workflows/agentsbb-release.yml @18739975808 @quukk

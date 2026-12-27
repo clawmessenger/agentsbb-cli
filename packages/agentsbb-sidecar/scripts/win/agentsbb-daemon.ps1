@@ -45,9 +45,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 
 $InstallDir = Join-Path $env:LOCALAPPDATA 'agentsbb'
-# 过渡期双读：旧 supervisor 传旧名 CLAWMESSENGER_HOME。TODO(rebrand-retire): 移除于 v1.6+
 $StateDir   = if ($env:AGENTSBB_HOME) { $env:AGENTSBB_HOME }
-              elseif ($env:CLAWMESSENGER_HOME) { $env:CLAWMESSENGER_HOME }
               else { Join-Path $env:USERPROFILE '.agentsbb' }
 $LogDir     = Join-Path $StateDir 'logs'
 $PidFile    = Join-Path $StateDir 'supervisor.pid'
@@ -91,10 +89,6 @@ function Resolve-CmExe {
   if ($cmd) { return $cmd.Source }
   $fallback = Join-Path $InstallDir 'agentsbb.exe'
   if (Test-Path -LiteralPath $fallback) { return $fallback }
-  # 过渡期兜底：旧安装目录里的 exe 仍可用（接管完成前）。
-  # TODO(rebrand-retire): 旧目录兜底移除于 v1.6+
-  $legacyFallback = Join-Path $env:LOCALAPPDATA 'clawmessenger\agentsbb.exe'
-  if (Test-Path -LiteralPath $legacyFallback) { return $legacyFallback }
   throw "找不到 agentsbb.exe。请先在这台设备上执行 `agentsbb pair`，或用 -Exe <路径> 指定。"
 }
 
@@ -110,10 +104,7 @@ function Resolve-WorkingDir([string]$ExePath) {
 # 没有 pid 文件时（比如历史上是用 bat 手动启动的）回退到命令行特征识别：
 # supervisor 的 argv 是 `run`，它的 agent 子进程是 `run --agent <名字>`。
 function Find-SupervisorByCommandLine {
-  # 过渡期双名单：升级交换可能把新 exe 落在旧文件名 clawmessenger.exe 下运行，
-  # 进程匹配必须两个名字都认，否则 stop/status 会扑空。
-  # TODO(rebrand-retire): 旧名匹配移除于 v1.6+
-  $cand = Get-CimInstance -ClassName Win32_Process -Filter "Name='agentsbb.exe' OR Name='clawmessenger.exe'" -ErrorAction SilentlyContinue |
+  $cand = Get-CimInstance -ClassName Win32_Process -Filter "Name='agentsbb.exe'" -ErrorAction SilentlyContinue |
           Where-Object {
             $_.CommandLine -and
             $_.CommandLine -match '\srun(\s|$)' -and
@@ -131,8 +122,7 @@ function Get-SupervisorProcess {
     $parsed = 0
     if ([int]::TryParse($raw.Trim(), [ref]$parsed)) {
       $p = Get-Process -Id $parsed -ErrorAction SilentlyContinue
-      # 过渡期双名单：TODO(rebrand-retire) 旧名匹配移除于 v1.6+
-      if ($p -and ($p.ProcessName -like 'agentsbb*' -or $p.ProcessName -like 'clawmessenger*')) { return $p }
+      if ($p -and $p.ProcessName -like 'agentsbb*') { return $p }
     }
   }
   return (Find-SupervisorByCommandLine)
@@ -140,8 +130,7 @@ function Get-SupervisorProcess {
 
 function Get-AgentChildren([int]$ParentProcessId) {
   $all = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$ParentProcessId" -ErrorAction SilentlyContinue |
-           # 过渡期双名单：TODO(rebrand-retire) 旧名匹配移除于 v1.6+
-           Where-Object { $_.Name -like 'agentsbb*' -or $_.Name -like 'clawmessenger*' })
+           Where-Object { $_.Name -like 'agentsbb*' })
   return $all
 }
 

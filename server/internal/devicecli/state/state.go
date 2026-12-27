@@ -1,6 +1,5 @@
 // Package state stores per-device credentials and state paths shared with the
-// existing TypeScript AgentsBB CLI (~/.agentsbb, migrating from the legacy
-// ~/.clawmessenger directory).
+// existing TypeScript AgentsBB CLI (~/.agentsbb).
 package state
 
 import (
@@ -8,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -20,9 +18,7 @@ import (
 var keystoreMu sync.Mutex
 
 const (
-	LegacyHomeDir = ".clawmessenger"
 	HomeDir       = ".agentsbb"
-	MigrationMark = ".migrated-from-clawmessenger.json"
 	DefaultServer = "https://agentsbb.quukk.com"
 	MachineIDLen  = 10
 )
@@ -47,8 +43,6 @@ type StoredCredentials struct {
 }
 
 var legacyServerURLs = []string{
-	"https://clawmessenger.quukk.com",
-	"http://clawmessenger.quukk.com",
 	"https://agents.quukk.com",
 }
 
@@ -84,9 +78,6 @@ func StateHome() string {
 	if override := os.Getenv("AGENTSBB_HOME"); override != "" {
 		return override
 	}
-	if override := os.Getenv("CLAWMESSENGER_HOME"); override != "" {
-		return override
-	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		home = "."
@@ -94,68 +85,11 @@ func StateHome() string {
 	return filepath.Join(home, HomeDir)
 }
 
-// EnsureStateHome creates the state directory, copying the legacy directory
-// once (never rename/delete) when no migration marker exists yet.
+// EnsureStateHome creates the state directory.
 func EnsureStateHome() string {
 	home := StateHome()
 	_ = os.MkdirAll(home, 0o755)
-	if _, err := os.Stat(filepath.Join(home, MigrationMark)); err == nil {
-		return home
-	}
-	if os.Getenv("AGENTSBB_HOME") != "" || os.Getenv("CLAWMESSENGER_HOME") != "" {
-		return home
-	}
-	userHome, err := os.UserHomeDir()
-	if err != nil || userHome == "" {
-		return home
-	}
-	legacy := filepath.Join(userHome, LegacyHomeDir)
-	if _, err := os.Stat(legacy); err != nil {
-		return home
-	}
-	if err := copyTreeNoOverwrite(legacy, home); err != nil {
-		return home
-	}
-	_ = os.WriteFile(filepath.Join(home, MigrationMark), []byte("{\"migratedFrom\":\".clawmessenger\"}\n"), 0o600)
 	return home
-}
-
-func copyTreeNoOverwrite(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil || rel == "." {
-			return err
-		}
-		target := filepath.Join(dst, rel)
-		if entry.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		if _, err := os.Stat(target); err == nil {
-			return nil
-		}
-		in, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.Copy(out, in)
-		closeErr := out.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		return closeErr
-	})
 }
 
 // KeystorePath is credentials.json under the state home.

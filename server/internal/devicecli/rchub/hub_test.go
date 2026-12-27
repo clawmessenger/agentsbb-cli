@@ -1089,7 +1089,7 @@ func TestHubFanoutFilteringAndConnectionBroadcast(t *testing.T) {
 	noSub := tbDial(t, h)
 	tbHandshake(t, noSub, 1, "rc-token-A", nil)
 	team := tbDial(t, h)
-	tbHandshake(t, team, 1, "rc-token-A", []string{"xuangene_team"})
+	tbHandshake(t, team, 1, "rc-token-A", []string{"card_message"})
 
 	// Duplicate subscription is deduped in status.
 	st := h.Status()
@@ -1141,13 +1141,13 @@ func TestHubFanoutFilteringAndConnectionBroadcast(t *testing.T) {
 	_ = noSub.conn.SetReadDeadline(time.Time{})
 	_ = team.conn.SetReadDeadline(time.Time{})
 
-	// Team message reaches only xuangene_team subscriber.
-	fb.messages <- BridgeMessage{ObjectName: "xuangene_team", FromUserID: "u_3003", TargetID: "t1", ConversationType: 3, Content: `{"kind":"team"}`}
+	// Custom card message reaches only the card_message subscriber.
+	fb.messages <- BridgeMessage{ObjectName: "card_message", FromUserID: "u_3003", TargetID: "t1", ConversationType: 3, Content: `{"kind":"card"}`}
 	ev2, err := team.readFrame()
 	if err != nil {
 		t.Fatalf("team read: %v", err)
 	}
-	if ev2["params"].(map[string]any)["objectName"] != "xuangene_team" {
+	if ev2["params"].(map[string]any)["objectName"] != "card_message" {
 		t.Fatalf("team event=%v", ev2)
 	}
 	if _, hasTo := ev2["params"].(map[string]any)["toUserId"]; hasTo {
@@ -1194,7 +1194,7 @@ func TestHubSlowClientDoesNotBlockOthers(t *testing.T) {
 		Mutate: func(cfg *Config) { cfg.WriteTimeout = 100 * time.Millisecond },
 	})
 	slow := tbDial(t, h)
-	tbHandshake(t, slow, 1, "rc-token-A", []string{"xuangene_team"})
+	tbHandshake(t, slow, 1, "rc-token-A", []string{"card_message"})
 	fast := tbDial(t, h)
 	tbHandshake(t, fast, 1, "rc-token-A", []string{"RC:TxtMsg"})
 
@@ -1216,7 +1216,7 @@ func TestHubSlowClientDoesNotBlockOthers(t *testing.T) {
 	// the slow client overflows and is dropped.
 	total := EventQueueMax + 20
 	for i := 0; i < total; i++ {
-		fb.messages <- BridgeMessage{ObjectName: "xuangene_team", FromUserID: "u_2002", TargetID: "u_2002", ConversationType: 1, Content: `{"content":"hi"}`}
+		fb.messages <- BridgeMessage{ObjectName: "card_message", FromUserID: "u_2002", TargetID: "u_2002", ConversationType: 1, Content: `{"content":"hi"}`}
 	}
 	tbWaitFor(t, "slow client dropped", func() bool {
 		return h.counters.eventsDroppedSlow.Load() > 0

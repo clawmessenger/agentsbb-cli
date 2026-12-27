@@ -17,13 +17,12 @@ import (
 )
 
 const (
-	PermissionFileEnv   = "AGENTSBB_AGENT_PERMISSIONS_FILE"
-	legacyPermissionEnv = "CLAWMESSENGER_AGENT_PERMISSIONS_FILE"
+	PermissionFileEnv = "AGENTSBB_AGENT_PERMISSIONS_FILE"
 	// PermissionCacheTTL is zero so every reader stats the snapshot file.
 	// The file stamp (mtime + size) still avoids reparsing unchanged files,
 	// while a permission toggle reaches the next turn immediately after the
 	// supervisor writes the snapshot instead of waiting for a TTL to expire.
-	PermissionCacheTTL  = 0
+	PermissionCacheTTL = 0
 )
 
 type AgentPermissionEntry struct {
@@ -51,9 +50,6 @@ type Snapshot struct {
 
 func DefaultPath() string {
 	if override := strings.TrimSpace(os.Getenv(PermissionFileEnv)); override != "" {
-		return override
-	}
-	if override := strings.TrimSpace(os.Getenv(legacyPermissionEnv)); override != "" {
 		return override
 	}
 	return filepath.Join(state.StateHome(), "agent-permissions.json")

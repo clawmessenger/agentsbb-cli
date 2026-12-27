@@ -9,11 +9,8 @@
   "env": {
     "hubDir": "RC_HUB_DIR",
     "agentsbbSwitch": "AGENTSBB_RC_HUB",
-    "xuangeneSwitch": "XUANGENE_RC_HUB",
     "agentsbbHubPath": "AGENTSBB_RC_HUB_PATH",
-    "xuangeneHubPath": "XUANGENE_RC_HUB_PATH",
-    "agentsbbBridgePath": "AGENTSBB_BRIDGE_PATH",
-    "xuangeneBridgePath": "XUANGENE_BRIDGE_PATH"
+    "agentsbbBridgePath": "AGENTSBB_BRIDGE_PATH"
   },
   "allowedSubscriptions": [
     "RC:TxtMsg",
@@ -25,8 +22,7 @@
     "chat_stream_chunk",
     "chat_stop",
     "chat_stop_result",
-    "file_message",
-    "xuangene_team"
+    "file_message"
   ],
   "agentsbbSubscriptions": [
     "RC:TxtMsg",
@@ -39,9 +35,6 @@
     "chat_stop",
     "chat_stop_result",
     "file_message"
-  ],
-  "xuangeneSubscriptions": [
-    "xuangene_team"
   ],
   "rpcMethods": [
     "ping",

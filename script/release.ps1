@@ -1,31 +1,18 @@
-# Local release packaging for agentsbb CLI + rc-hub (+ optional xuangene CLI).
+# Local release packaging for the agentsbb CLI and rc-hub.
 #
 # Local only: no git tag/push, no GitHub API. The official release train stays
-# the tag-triggered workflow `.github/workflows/agentsbb-release.yml` (since
-# v2.0.0 a single GitHub Release with 30 assets: agentsbb 10 + legacy aliases
-# 10 + SHA256SUMS + xuangene 9 from the called xuangene-release.yml).
+# the tag-triggered workflow `.github/workflows/agentsbb-release.yml` (one
+# GitHub Release with 11 assets: 10 agentsbb assets + SHA256SUMS).
 # The sidecar bridge SEA cannot be cross-built, so agentsbb/bridge/rc-hub are
-# produced for the host platform only; xuangene 6-platform archives are delegated
-# to xuangene/scripts/kf_package_cli.ps1 and need -PrebuiltDir + -ReleaseBase.
-# Transitional clawmessenger-* legacy aliases are CI-only, not produced here.
-# The site mirror of a release (v2.0.0 transitional, not CI) is done directly
-# with kf_package_cli.ps1 -MirrorFrom <flat-9-assets> -MirrorDir D:\multica-releases\cli
-# -SiteBase https://www.xuangene.com/api/kf/cli/releases.
+# produced for the host platform only.
 #
 # Examples:
-#   powershell -File script\release.ps1 -SkipXuangene
-#   powershell -File script\release.ps1 -Version 2.0.0 -SkipXuangene
-#   powershell -File script\release.ps1 -Version 2.0.0 -ReleaseBase https://api.github.com/repos/clawmessenger/agentsbb-cli/releases -PrebuiltDir <dir>
-#   powershell -File script\release.ps1 -Version 2.0.0 -ReleaseBase https://www.xuangene.com/api/kf/cli/releases -PrebuiltDir <dir> -ReleasesDir <dir> -Publish
+#   powershell -File script\release.ps1
+#   powershell -File script\release.ps1 -Version 2.0.0
 param(
     [string]$Version,
     [string]$Platform,
-    [string]$OutDir,
-    [string]$ReleaseBase,
-    [string]$PrebuiltDir,
-    [string]$ReleasesDir,
-    [switch]$Publish,
-    [switch]$SkipXuangene
+    [string]$OutDir
 )
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -104,10 +91,6 @@ if ($Platform -ne $HostPlatform) {
 }
 $Target = $Targets[$Platform]
 $Ext = if ($Platform -like "windows-*") { ".exe" } else { "" }
-
-if ($SkipXuangene -and ($Publish -or -not [string]::IsNullOrWhiteSpace($ReleasesDir))) {
-    throw "-SkipXuangene cannot be combined with -Publish or -ReleasesDir (those are xuangene options)"
-}
 
 if ([string]::IsNullOrWhiteSpace($OutDir)) { $OutDir = Join-Path $RepoRoot (Join-Path "dist\release" $Version) }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -189,14 +172,14 @@ try {
 }
 
 # --- daemon script bundles (same names/content as the release workflow) ----
-$WinScripts = @("agentsbb-daemon.ps1", "agentsbb-daemon.cmd", "clawmessenger-daemon.ps1", "clawmessenger-daemon.cmd") |
+$WinScripts = @("agentsbb-daemon.ps1", "agentsbb-daemon.cmd") |
     ForEach-Object { Join-Path $RepoRoot (Join-Path "packages\agentsbb-sidecar\scripts\win" $_) }
 foreach ($f in $WinScripts) { if (-not (Test-Path -LiteralPath $f)) { throw "missing daemon script $f" } }
 Compress-Archive -Path $WinScripts -DestinationPath (Join-Path $OutDir "agentsbb-windows-x64-daemon-scripts.zip") -Force
 
 $LinuxDir = Join-Path $RepoRoot "packages\agentsbb-sidecar\scripts\linux"
 $LinuxTar = Join-Path $OutDir "agentsbb-linux-daemon-scripts.tar.gz"
-Invoke-Native "tar" @("-czf", $LinuxTar, "-C", $LinuxDir, "agentsbb-daemon.sh", "clawmessenger-daemon.sh") $RepoRoot
+Invoke-Native "tar" @("-czf", $LinuxTar, "-C", $LinuxDir, "agentsbb-daemon.sh") $RepoRoot
 
 # --- SHA256SUMS (sha256sum format, LF, ASCII no BOM) ------------------------
 $Lines = @()
@@ -207,32 +190,3 @@ Get-ChildItem -LiteralPath $OutDir -File | Where-Object { $_.Name -ne "SHA256SUM
 [IO.File]::WriteAllText((Join-Path $OutDir "SHA256SUMS"), (($Lines -join "`n") + "`n"), [Text.Encoding]::ASCII)
 
 Write-Host "agentsbb artifacts: $OutDir"
-
-# --- xuangene CLI archives (delegated to xuangene/scripts/kf_package_cli.ps1) -
-if (-not $SkipXuangene) {
-    $Base = if (-not [string]::IsNullOrWhiteSpace($ReleaseBase)) { $ReleaseBase } else { $env:XUANGENE_RELEASE_BASE }
-    if ([string]::IsNullOrWhiteSpace($Base)) {
-        throw "xuangene packaging needs -ReleaseBase (or XUANGENE_RELEASE_BASE); pass -SkipXuangene to build agentsbb/rc-hub only"
-    }
-    if ([string]::IsNullOrWhiteSpace($PrebuiltDir)) {
-        throw "xuangene packaging needs -PrebuiltDir with hub-<os>-<arch> and bridge-<os>-<arch> dirs for 4 rc-hub platforms (bridges cannot be cross-built locally); pass -SkipXuangene to build agentsbb/rc-hub only"
-    }
-    $PkgArgs = @{
-        Version     = "v$Version"
-        ReleaseBase = $Base
-        PrebuiltDir = $PrebuiltDir
-    }
-    if (-not [string]::IsNullOrWhiteSpace($ReleasesDir)) { $PkgArgs.ReleasesDir = $ReleasesDir }
-    if ($Publish) { $PkgArgs.Publish = $true }
-    $Pkg = Join-Path $RepoRoot "xuangene\scripts\kf_package_cli.ps1"
-    $oldEap = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        & $Pkg @PkgArgs
-        $pkgCode = $?
-    } finally {
-        $ErrorActionPreference = $oldEap
-    }
-    if (-not $pkgCode) { throw "xuangene packaging failed (xuangene/scripts/kf_package_cli.ps1)" }
-    Write-Host "xuangene archives: $(Join-Path $RepoRoot (Join-Path 'xuangene\dist\kf-release' ('v' + $Version)))"
-}

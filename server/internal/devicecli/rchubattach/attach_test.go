@@ -41,9 +41,6 @@ func TestParseSwitchAndSubscriptions(t *testing.T) {
 		t.Fatalf("agentsbb subscriptions = %v, want 10", subs)
 	}
 	for _, s := range subs {
-		if s == "xuangene_team" {
-			t.Fatalf("agentsbb must not subscribe xuangene_team: %v", subs)
-		}
 		if !rchub.IsAllowedSubscription(s) {
 			t.Fatalf("subscription %q not in allowlist", s)
 		}

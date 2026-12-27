@@ -50,20 +50,6 @@ func TestCodexBehaviorPromptLifecycle(t *testing.T) {
 		t.Fatalf("updated file = %q", data)
 	}
 
-	// Legacy brand markers are normalized before replacement.
-	legacy := "标题\n<!-- clawmessenger:behavior:begin -->\n旧内容\n<!-- clawmessenger:behavior:end -->\n尾巴"
-	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if !ensureCodexBehaviorPrompt("规则B") {
-		t.Fatal("expected legacy migration write")
-	}
-	data, _ = os.ReadFile(path)
-	if strings.Contains(string(data), "clawmessenger:behavior") || strings.Contains(string(data), "旧内容") ||
-		!strings.Contains(string(data), "规则B") || !strings.Contains(string(data), "标题") || !strings.Contains(string(data), "尾巴") {
-		t.Fatalf("legacy migrated file = %q", data)
-	}
-
 	// Empty prompt strips the managed block and leaves user text intact.
 	userOnly := "用户内容\n\n" + codexBehaviorBegin + "\n规则\n" + codexBehaviorEnd + "\n"
 	if err := os.WriteFile(path, []byte(userOnly), 0o644); err != nil {
@@ -389,7 +375,7 @@ func TestCodexOutputStyleAndFastStart(t *testing.T) {
 	codexHome := t.TempDir()
 	t.Setenv("CODEX_HOME", codexHome)
 	agentsPath := filepath.Join(codexHome, "AGENTS.md")
-	userExisting := "用户说明\n\n<!-- clawmessenger:output-style:begin -->\n旧风格\n<!-- clawmessenger:output-style:end -->\n\n用户结尾"
+	userExisting := "用户说明\n\n用户结尾"
 	if err := os.WriteFile(agentsPath, []byte(userExisting), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -402,8 +388,7 @@ func TestCodexOutputStyleAndFastStart(t *testing.T) {
 	}
 	text := string(body)
 	if !strings.Contains(text, codexOutputStyleBegin) || !strings.Contains(text, "正文只写成品内容") ||
-		!strings.Contains(text, "用户说明") || !strings.Contains(text, "用户结尾") ||
-		strings.Contains(text, "clawmessenger:output-style") || strings.Contains(text, "旧风格") {
+		!strings.Contains(text, "用户说明") || !strings.Contains(text, "用户结尾") {
 		t.Fatalf("output style file = %q", text)
 	}
 	if ensureCodexOutputStyle() {
@@ -527,9 +512,7 @@ func TestSyncAgentPermissionConfig(t *testing.T) {
 	t.Setenv("USERPROFILE", t.TempDir())
 	t.Setenv("OPENCODE_CONFIG", "")
 	t.Setenv("AGENTSBB_OPENCODE_CONFIG", "")
-	t.Setenv("CLAWMESSENGER_OPENCODE_CONFIG", "")
 	t.Setenv("AGENTSBB_OPENCODE_FULL_CONFIG", "")
-	t.Setenv("CLAWMESSENGER_OPENCODE_FULL_CONFIG", "")
 	if err := os.MkdirAll(filepath.Join(xdg, "opencode"), 0o755); err != nil {
 		t.Fatal(err)
 	}

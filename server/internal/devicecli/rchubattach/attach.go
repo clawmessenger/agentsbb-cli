@@ -125,17 +125,10 @@ type Event struct {
 	At         string
 }
 
-// AgentsBBSubscriptions returns the protocol allowlist minus xuangene_team:
-// agentsbb subscribes to RC:TxtMsg + its 9 custom types.
+// AgentsBBSubscriptions returns the protocol allowlist used by agentsbb:
+// RC:TxtMsg + its 9 custom types.
 func AgentsBBSubscriptions() []string {
-	all := rchub.AllowedSubscriptions()
-	out := make([]string, 0, len(all))
-	for _, name := range all {
-		if name != "xuangene_team" {
-			out = append(out, name)
-		}
-	}
-	return out
+	return rchub.AllowedSubscriptions()
 }
 
 // Options configures attach/ensure for one account.

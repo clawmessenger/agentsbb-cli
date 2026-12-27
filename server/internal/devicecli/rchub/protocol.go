@@ -133,7 +133,6 @@ var allowedSubscriptions = []string{
 	"chat_stop",
 	"chat_stop_result",
 	"file_message",
-	"xuangene_team",
 }
 
 var allowedSubscriptionSet = func() map[string]bool {
@@ -144,7 +143,7 @@ var allowedSubscriptionSet = func() map[string]bool {
 	return set
 }()
 
-// AllowedSubscriptions returns a copy of the frozen 11 type allowlist.
+// AllowedSubscriptions returns a copy of the frozen 10 type allowlist.
 func AllowedSubscriptions() []string {
 	return append([]string(nil), allowedSubscriptions...)
 }
@@ -162,8 +161,8 @@ type CustomType struct {
 	Counted   bool
 }
 
-// BridgeCustomTypes is the union registered on the bridge connection: the 9
-// agentsbb custom types plus xuangene_team (RC:TxtMsg is built into the bridge).
+// BridgeCustomTypes is the custom type list registered on the bridge connection
+// (RC:TxtMsg is built into the bridge).
 var BridgeCustomTypes = []CustomType{
 	{Name: "command"},
 	{Name: "card_message", Persisted: true, Counted: true},
@@ -174,7 +173,6 @@ var BridgeCustomTypes = []CustomType{
 	{Name: "chat_stop"},
 	{Name: "chat_stop_result"},
 	{Name: "file_message", Persisted: true, Counted: true},
-	{Name: "xuangene_team", Persisted: true, Counted: true},
 }
 
 // AccountKey computes sha256(appKey + 0x00 + userID)[:16] (lowercase hex).

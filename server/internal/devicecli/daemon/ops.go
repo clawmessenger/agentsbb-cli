@@ -77,9 +77,6 @@ func resolveWorkdir(workdir string) (string, error) {
 		workdir = os.Getenv("AGENTSBB_WORKDIR")
 	}
 	if workdir == "" {
-		workdir = os.Getenv("CLAWMESSENGER_WORKDIR")
-	}
-	if workdir == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			workdir = home
 		}

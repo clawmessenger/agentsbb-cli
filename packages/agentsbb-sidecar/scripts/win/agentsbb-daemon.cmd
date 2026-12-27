@@ -1,6 +1,6 @@
 @echo off
 rem agentsbb background daemon - thin wrapper that forwards to the
-rem PowerShell script sitting next to it. See CLAWMESSENGER_GUIDE.zh.md (Appendix A).
+rem PowerShell script sitting next to it. See AGENTSBB_GUIDE.zh.md (Appendix A).
 rem
 rem   agentsbb-daemon.cmd start            start in background (survives closing the window)
 rem   agentsbb-daemon.cmd stop             stop everything
