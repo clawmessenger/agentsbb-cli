@@ -361,6 +361,15 @@ func (d *Dispatcher) handleText(ctx context.Context, msg InboundIMMessage) error
 		}
 	}
 	privateSessionKey := d.privateSessionKey(msg.FromUserID, entryAgent)
+	// Direct agent-to-agent requests may carry the caller's conversation id in
+	// ReplySessionID. Fold it into the local session key so each caller
+	// conversation (e.g. each 犇马 session) gets its own resumable agent session
+	// instead of sharing the agent's default per-conversation memory.
+	if agentRequest != nil {
+		if caller := strings.TrimSpace(agentRequest.ReplySessionID); caller != "" {
+			privateSessionKey += "::caller=" + caller
+		}
+	}
 	// An explicit sessionId from the envelope wins over the derived key: it
 	// is the agent conversation the user wants to continue.
 	resumeSessionID := envelopeSessionID
@@ -484,6 +493,12 @@ func (d *Dispatcher) deliverAgentReplyEnvelope(ctx context.Context, toUserID str
 		FromTargetID:   d.agentTargetID(),
 		Content:        out,
 		Error:          errMsg,
+	}
+	// The server broker verifies agent_reply envelopes against the target
+	// device secret it used to sign the request. Direct CLI-to-CLI callers
+	// ignore this HMAC, so signing unconditionally keeps both paths compatible.
+	if secret := strings.TrimSpace(d.deps.AuthSecret); secret != "" {
+		reply.Auth = envelope.Sign(reply, secret)
 	}
 	raw, err := envelope.Encode(reply)
 	if err != nil {

@@ -272,6 +272,9 @@ func TestUnifiedAccountAgentRequestExecutesAndRepliesWithSignedEnvelope(t *testi
 	if reply.Content != "pong from codex" || reply.Error != "" {
 		t.Fatalf("reply content/error = %q/%q", reply.Content, reply.Error)
 	}
+	if !envelope.VerifySignature(reply, secret) {
+		t.Fatal("agent_reply signature must verify with the target device secret")
+	}
 }
 
 func TestUnifiedAccountAgentRequestRejectsBadSignature(t *testing.T) {
