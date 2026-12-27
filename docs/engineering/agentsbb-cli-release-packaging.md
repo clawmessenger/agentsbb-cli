@@ -2,7 +2,7 @@
 
 > 2026-12-23 由架构师小s 核对 GitHub 实际状态并与架构师小王对齐口径后整理。
 > 正式发布渠道仍是 tag 触发的 GitHub Actions；`script/release.ps1` 只做本地构建/打包/预检（不打 tag、不推远端、不调 GitHub API）。
-> **v2.0.0 起改为单一 GitHub Release 统一发布**（见 §3）：同一 tag `agentsbb-vX.Y.Z` 一次产出两产品 30 个资产；`XUANGENE_RELEASE_BASE` 变量与 `clawmessenger-v*` 触发不再需要（§2 前 4 条为 1.3.x 时期裁决，保留作历史/口径来源）。
+> **v2.0.0 起改为单一 GitHub Release 统一发布**（见 §3）：同一 tag `agentsbb-vX.Y.Z` 一次产出两产品资产（`v2.0.0`–`v2.0.3` 为 30 个资产，含 `clawmessenger-*` 旧别名 10 个；后续版本移除 `clawmessenger-*` 旧别名，精简为 20 个资产）；`XUANGENE_RELEASE_BASE` 变量与 `clawmessenger-v*` 触发不再需要（§2 前 4 条为 1.3.x 时期裁决，保留作历史/口径来源）。
 
 ## 1. 现状核对（2026-12-23）
 
@@ -46,14 +46,14 @@
 同一 tag `agentsbb-vX.Y.Z`（仅 `agentsbb-v*.*.*` 触发）：
 
 ### A. 唯一编排 `.github/workflows/agentsbb-release.yml`
-- 触发：push tag `agentsbb-v*.*.*`（2.0.0 起**删除** `clawmessenger-v*.*.*` 触发；`clawmessenger-*` 过渡别名资产保留，`SHA256SUMS` 仍列新旧两套共 20 行）。
+- 触发：push tag `agentsbb-v*.*.*`（2.0.0 起**删除** `clawmessenger-v*.*.*` 触发；`v2.0.3` 之后移除 `clawmessenger-*` Release 别名，`SHA256SUMS` 仅列 10 个 `agentsbb-*` 资产）。
 - `build`（4 平台原生 runner：`windows-x64` / `linux-x64` / `linux-arm64` / `darwin-arm64`）：bridge SEA 内嵌 + `--version`/`doctor` 门禁；同源构建并校验 `agentsbb-rc-hub-<os>-<arch>[.exe]`；artifact 名 `agentsbb-<platform>`。
 - `xuangene`：`uses: ./.github/workflows/xuangene-release.yml`（可复用工作流，无独立触发）。
 - `release`（`needs: [build, xuangene]`）：
   1. `download-artifact`：`pattern: agentsbb-*`（只取 4 CLI + 4 hub）+ `name: xuangene-release-assets`（扁平 9 文件）；不拉 `hub-*`/`bridge-*` 中间 artifact。
-  2. daemon 脚本打包（win zip 4 文件 / linux tar.gz 2 文件）、`clawmessenger-*` 旧别名（含 rc-hub）、`SHA256SUMS`（`sha256sum agentsbb-* clawmessenger-*`，20 行，不含 xuangene 资产）。
-  3. 资产校验：恰好 30 个资产名（agentsbb 10 + legacy 10 + `SHA256SUMS` + xuangene 9）、`SHA256SUMS` 20 行且新旧别名成对同哈希；`latest.json` `tag_name=agentsbb-vX.Y.Z`、`manifest.json` 6 产物/4 `rc_hub=available`、`checksums.txt` 6 行。
-  4. `gh release create --draft ... artifacts/*` → `gh release view` 核对远端资产名 30 个一致 → `gh release edit --draft=false --latest` → 复核 `isDraft=false` 且 30 资产。任一步失败不公开；上传后校验失败会删 draft（draft 不进 latest）。
+  2. daemon 脚本打包（win zip 4 文件 / linux tar.gz 2 文件）、`SHA256SUMS`（`sha256sum agentsbb-*`，10 行，不含 xuangene 资产）。
+  3. 资产校验：恰好 20 个资产名（agentsbb 10 + `SHA256SUMS` + xuangene 9）、`SHA256SUMS` 10 行且哈希匹配；`latest.json` `tag_name=agentsbb-vX.Y.Z`、`manifest.json` 6 产物/4 `rc_hub=available`、`checksums.txt` 6 行。
+  4. `gh release create --draft ... artifacts/*` → `gh release view` 核对远端资产名 20 个一致 → `gh release edit --draft=false --latest` → 复核 `isDraft=false` 且 20 资产。任一步失败不公开；上传后校验失败会删 draft（draft 不进 latest）。
 - Release notes 含：agentsbb 下载/daemon/legacy/hub 说明、共用 rc-hub 前提（§2.5）、xuangene 9 资产与迁移指引（旧 1.1.22 走站点镜像，升级后转 GitHub；未认证 API 60 次/h/IP 限流时手动下载或 `XUANGENE_KF_RELEASE_API_BASE` 指站点）。
 
 ### B. 被调用 `.github/workflows/xuangene-release.yml`（`on: workflow_call`）

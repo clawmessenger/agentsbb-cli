@@ -3,8 +3,8 @@
 ## 版本、tag 与发布渠道
 
 - 统一发布只认 tag `agentsbb-vX.Y.Z`（2.0.0 起仅 `agentsbb-vX.Y.Z` 触发 `agentsbb-release.yml`；`xuangene-release.yml` 作为可复用 workflow 被调用）。
-- 单一 tag 对应单一 GitHub Release，包含 30 个资产：
-  - agentsbb 原有 10 个资产 + `clawmessenger-*` 过渡别名 10 个 + `SHA256SUMS`；
+- 单一 tag 对应单一 GitHub Release，包含 20 个资产（`v2.0.0`–`v2.0.3` 曾含 10 个 `clawmessenger-*` 过渡别名，共 30 个）：
+  - agentsbb 10 个资产 + `SHA256SUMS`（10 行）；
   - xuangene 9 个资产：6 平台归档 `xuangene-cli-<ver>-<os>-<arch>.(zip|tar.gz)`、`checksums.txt`、`manifest.json`、`latest.json`；全部平铺为 Release assets，**没有 `v<ver>/` 子目录**。
 - 同 tag/同版本号只是发布策略与建议（便于验证、避免旧 sidecar 混跑），**不是**两产品共用同一 hub 的前提；共用前提见下。
 
@@ -79,11 +79,11 @@ cd agentsbb_cli
 2. `agentsbb-release.yml` 编排：构建 agentsbb 资产并调用 `xuangene-release.yml`：
    - 测试 job 在 `xuangene/` 与 `xuangene-ci.yml` 对齐：除 `pkg/agent` 外运行 `go test -timeout 30m`，`pkg/agent` 单独 `go test -timeout 30m -p 2 -parallel 2 ./pkg/agent/...`（Linux 环境无 Windows 平台基线失败）；
    - 构建 4 个可用平台的 rc-hub 与 bridge；package job 以 GitHub base 运行 `kf_package_cli.ps1`，产出 9 文件后做冒烟校验（解压 windows-amd64 归档执行 `xuangene.exe version --output json`，校验 `version`、`build_dirty_inputs == 0`、`os == windows`；校验 `latest.json`/`manifest.json`/`checksums.txt`）；
-   - release job 聚合 agentsbb 与 xuangene 资产，创建 draft GitHub Release 并上传全部 30 个资产，校验通过后公开；任一 job 失败不会公开不完整 Release。CI 不需要仓库变量或写入凭据，不写任何本机/发布机目录。
+   - release job 聚合 agentsbb 与 xuangene 资产，创建 draft GitHub Release 并上传全部 20 个资产，校验通过后公开；任一 job 失败不会公开不完整 Release。CI 不需要仓库变量或写入凭据，不写任何本机/发布机目录。
 3. **站点镜像过渡（发布机执行，不进 CI）**：GitHub Release 公开后，由发布负责人/发布机用镜像模式把 xuangene 9 文件中 6 归档 + `checksums.txt` + `manifest.json` 同字节落到站点 `vX.Y.Z/` 并更新根 `latest.json`（目标目录已存在则拒绝，不覆盖；站点写凭据只在发布机本地配置）。
    - 旧版 ≤1.1.22 客户端烘死站点 base，升级时走站点拿到 `vX.Y.Z` 后，新二进制已烘焙 GitHub 渠道，此后自动更新走 GitHub；
    - 新装/新客户端直接从 GitHub Release 下载；遇到 GitHub 未认证限流时按更新器提示手动从 `https://github.com/clawmessenger/agentsbb-cli/releases/latest` 下载。
-4. 发布后核对：Release 资产 30 个、`SHA256SUMS` 20 行、xuangene 9 文件扁平、`manifest.json` 6 产物、`latest.json` GitHub 形状（`tag_name=agentsbb-vX.Y.Z`）；站点镜像后核对站点 `latest.json` 为 `vX.Y.Z` 且 6 归档哈希与 GitHub Release 一致。
+4. 发布后核对：Release 资产 20 个、`SHA256SUMS` 10 行、xuangene 9 文件扁平、`manifest.json` 6 产物、`latest.json` GitHub 形状（`tag_name=agentsbb-vX.Y.Z`）；站点镜像后核对站点 `latest.json` 为 `vX.Y.Z` 且 6 归档哈希与 GitHub Release 一致。
 
 ## 回滚与权限
 

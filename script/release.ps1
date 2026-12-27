@@ -2,12 +2,12 @@
 #
 # Local only: no git tag/push, no GitHub API. The official release train stays
 # the tag-triggered workflow `.github/workflows/agentsbb-release.yml` (since
-# v2.0.0 a single GitHub Release with 30 assets: agentsbb 10 + legacy aliases
-# 10 + SHA256SUMS + xuangene 9 from the called xuangene-release.yml).
+# v2.0.0 a single GitHub Release; after retiring legacy clawmessenger-*
+# aliases, 20 assets: agentsbb 10 + SHA256SUMS + xuangene 9 from the called
+# xuangene-release.yml).
 # The sidecar bridge SEA cannot be cross-built, so agentsbb/bridge/rc-hub are
 # produced for the host platform only; xuangene 6-platform archives are delegated
 # to xuangene/scripts/kf_package_cli.ps1 and need -PrebuiltDir + -ReleaseBase.
-# Transitional clawmessenger-* legacy aliases are CI-only, not produced here.
 # The site mirror of a release (v2.0.0 transitional, not CI) is done directly
 # with kf_package_cli.ps1 -MirrorFrom <flat-9-assets> -MirrorDir D:\multica-releases\cli
 # -SiteBase https://www.xuangene.com/api/kf/cli/releases.
