@@ -8,62 +8,63 @@ import (
 	"testing"
 )
 
-func TestCodexBehaviorPromptLifecycle(t *testing.T) {
+func TestCleanupCodexManagedInstructionsLifecycle(t *testing.T) {
 	codexHome := t.TempDir()
-	stateHome := t.TempDir()
 	t.Setenv("CODEX_HOME", codexHome)
-	t.Setenv("AGENTSBB_HOME", stateHome)
 	path := filepath.Join(codexHome, "AGENTS.md")
 
-	if ensureCodexBehaviorPrompt("") {
-		t.Fatal("missing file with empty prompt should be a no-op")
+	if cleanupCodexManagedInstructions() {
+		t.Fatal("missing file should be a no-op")
 	}
-	if _, err := os.Stat(path); err == nil {
-		t.Fatal("empty prompt should not create AGENTS.md")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("cleanup must not create AGENTS.md")
 	}
-	if !ensureCodexBehaviorPrompt("规则A") {
-		t.Fatal("expected initial write")
+
+	styleBlock := codexOutputStyleBegin + "\n旧风格\n" + codexOutputStyleEnd
+	behaviorBlock := codexBehaviorBegin + "\n旧规则\n" + codexBehaviorEnd
+	existing := "用户前言\n\n" + styleBlock + "\n\n" + behaviorBlock + "\n\n用户结尾"
+	if err := os.WriteFile(path, []byte(existing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !cleanupCodexManagedInstructions() {
+		t.Fatal("expected managed blocks to be removed")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), codexBehaviorBegin) || !strings.Contains(string(data), "规则A") ||
-		!strings.Contains(string(data), "## 行为规范（由 AgentsBB 设备端维护，可整段删除）") {
-		t.Fatalf("behavior block = %q", data)
+	if string(data) != "用户前言\n\n用户结尾" {
+		t.Fatalf("cleaned file = %q", data)
 	}
-	if ensureCodexBehaviorPrompt("规则A") {
-		t.Fatal("identical prompt should not rewrite")
-	}
-
-	// Replace in place while keeping user content on both sides.
-	existing := "用户前言\n\n" + codexBehaviorBegin + "\n旧内容\n" + codexBehaviorEnd + "\n\n用户结尾"
-	if err := os.WriteFile(path, []byte(existing), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if !ensureCodexBehaviorPrompt("新规则") {
-		t.Fatal("expected in-place update")
-	}
-	data, _ = os.ReadFile(path)
-	if !strings.Contains(string(data), "用户前言") || !strings.Contains(string(data), "用户结尾") ||
-		!strings.Contains(string(data), "新规则") || strings.Contains(string(data), "旧内容") {
-		t.Fatalf("updated file = %q", data)
+	if cleanupCodexManagedInstructions() {
+		t.Fatal("already cleaned file should be a no-op")
 	}
 
-	// Empty prompt strips the managed block and leaves user text intact.
-	userOnly := "用户内容\n\n" + codexBehaviorBegin + "\n规则\n" + codexBehaviorEnd + "\n"
-	if err := os.WriteFile(path, []byte(userOnly), 0o644); err != nil {
+	// Legacy clawmessenger markers are cleaned too; an AgentsBB-only file ends empty.
+	legacy := legacyOutputBegin + "\n旧风格\n" + legacyOutputEnd + "\n\n" +
+		legacyBehaviorBegin + "\n旧规则\n" + legacyBehaviorEnd
+	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !ensureCodexBehaviorPrompt("") {
-		t.Fatal("expected strip write")
+	if !cleanupCodexManagedInstructions() {
+		t.Fatal("expected legacy blocks to be removed")
 	}
 	data, _ = os.ReadFile(path)
-	if string(data) != "用户内容\n" {
-		t.Fatalf("stripped file = %q", data)
+	if string(data) != "" {
+		t.Fatalf("managed-only file = %q", data)
 	}
-	if ensureCodexBehaviorPrompt("") {
-		t.Fatal("already stripped should be a no-op")
+}
+
+func TestCodexTurnPromptIsScoped(t *testing.T) {
+	prompt := codexTurnPrompt("本轮问题", "本轮行为规则")
+	if !strings.Contains(prompt, "【AgentsBB 输出风格】") ||
+		!strings.Contains(prompt, "本轮行为规则") ||
+		!strings.Contains(prompt, "本轮问题") ||
+		strings.Contains(prompt, codexBehaviorBegin) {
+		t.Fatalf("scoped codex prompt = %q", prompt)
+	}
+	if got := codexTurnPrompt("只有问题", ""); !strings.Contains(got, "只有问题") || !strings.Contains(got, "【AgentsBB 输出风格】") {
+		t.Fatalf("codex prompt without behavior = %q", got)
 	}
 }
 
@@ -324,9 +325,8 @@ func TestApplyTurnInstructions(t *testing.T) {
 	if env := applyTurnInstructions(TurnOptions{AgentName: "codex", BehaviorPrompt: "码规则"}); env != nil {
 		t.Fatalf("codex should keep inherited env: %v", env)
 	}
-	codexBody, err := os.ReadFile(filepath.Join(codexHome, "AGENTS.md"))
-	if err != nil || !strings.Contains(string(codexBody), "码规则") {
-		t.Fatalf("codex behavior file = %q, %v", codexBody, err)
+	if _, err := os.Stat(filepath.Join(codexHome, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("codex turn must not create global AGENTS.md: %v", err)
 	}
 
 	env := applyTurnInstructions(TurnOptions{
@@ -371,30 +371,9 @@ func TestApplyTurnInstructions(t *testing.T) {
 	}
 }
 
-func TestCodexOutputStyleAndFastStart(t *testing.T) {
+func TestCodexFastStart(t *testing.T) {
 	codexHome := t.TempDir()
 	t.Setenv("CODEX_HOME", codexHome)
-	agentsPath := filepath.Join(codexHome, "AGENTS.md")
-	userExisting := "用户说明\n\n用户结尾"
-	if err := os.WriteFile(agentsPath, []byte(userExisting), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if !ensureCodexOutputStyle() {
-		t.Fatal("expected output style write")
-	}
-	body, err := os.ReadFile(agentsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(body)
-	if !strings.Contains(text, codexOutputStyleBegin) || !strings.Contains(text, "正文只写成品内容") ||
-		!strings.Contains(text, "用户说明") || !strings.Contains(text, "用户结尾") {
-		t.Fatalf("output style file = %q", text)
-	}
-	if ensureCodexOutputStyle() {
-		t.Fatal("identical output style should not rewrite")
-	}
-
 	configPath := filepath.Join(codexHome, "config.toml")
 	config := "[model]\nname = \"x\"\n\n[plugins.\"slack@openai-curated\"]\nenabled = true\ntoken = \"keep\"\n\n[plugins.\"google-calendar@openai-curated\"]\n  enabled = true\n\n[plugins.\"other\"]\nenabled = true\n"
 	if err := os.WriteFile(configPath, []byte(config), 0o644); err != nil {
@@ -488,9 +467,8 @@ func TestApplyTurnInstructionsRunsCodexAndQwenMaintenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	applyTurnInstructions(TurnOptions{AgentName: "codex"})
-	agents, err := os.ReadFile(filepath.Join(codexHome, "AGENTS.md"))
-	if err != nil || !strings.Contains(string(agents), codexOutputStyleBegin) {
-		t.Fatalf("codex output style missing: %q %v", agents, err)
+	if _, err := os.Stat(filepath.Join(codexHome, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("codex maintenance must not create AGENTS.md: %v", err)
 	}
 	config, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
 	if !strings.Contains(string(config), "enabled = false") {

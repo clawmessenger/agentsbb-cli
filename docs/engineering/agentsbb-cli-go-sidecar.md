@@ -144,15 +144,17 @@
     占位兜底；上传成功后向会话发送 file_message 气泡（protocol_version/node_id/
     file），上传失败只记日志不影响回复；cmd/agentsbb 接入 POST /api/claw/node-files
     multipart 上传并携带设备凭据。
-  - 指令层行为注入：Codex 的 `$CODEX_HOME/AGENTS.md` 行为规范标记块合并/就地
-    替换/空串摘除与旧品牌标记归一（用户原有内容保留，失败静默）；opencode
-    派生设备配置（发现用户配置源，剔除 plugin/mcp、small_model 对齐、instructions
+  - 指令层行为注入：不修改任何用户 agent 的全局指令文件。Codex 的输出风格、
+    行为规范与单聊交互协议只拼入本轮 AgentsBB 回合的 prompt；历史上写入
+    `$CODEX_HOME/AGENTS.md` 的 `agentsbb:output-style` / `agentsbb:behavior`
+    标记块（含 clawmessenger 旧标记）在 Codex 回合开始时移除，用户原有内容保留。
+    opencode 派生设备配置（发现用户配置源，剔除 plugin/mcp、small_model 对齐、instructions
     去重追加行为规范文件、fsRestricted 写 permission/tools 双套禁用键、
     noInteractiveTools 关闭 question/ask_user、lean/terse 覆写 1.x/2.x build
     提示、lean 关闭选中模型 reasoning、按 agent/lean/terse 独立文件落盘并以
     OPENCODE_CONFIG 注入子进程环境）；your_turn 非私聊轮次向 Agent 传 Terse。
-    Codex 输出风格标记块与旧标记归一、config.toml 慢启动插件（slack /
-    google-calendar）enabled 禁用；qwen settings.json 自动记忆提取器默认关闭
+    Codex config.toml 慢启动插件（slack / google-calendar）enabled 禁用；
+    qwen settings.json 自动记忆提取器默认关闭
     兜底（用户显式配置不动）；supervisor 权限快照签名变化时调用
     SyncAgentPermissionConfig 预生成/更新 opencode 派生配置（保留既有 behavior
     文件，full-config/用户自管 OPENCODE_CONFIG 跳过）。

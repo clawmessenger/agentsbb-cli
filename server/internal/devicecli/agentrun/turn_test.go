@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +55,12 @@ func agentTurnHelperMain() int {
 	case "stdin":
 		data, _ := io.ReadAll(os.Stdin)
 		fmt.Fprint(os.Stdout, string(data))
+	case "codex-argv":
+		if dumpPath := os.Getenv("AGENTTURN_DUMP"); dumpPath != "" {
+			data, _ := json.Marshal(os.Args)
+			_ = os.WriteFile(dumpPath, data, 0o644)
+		}
+		emitLine(`{"type":"item.completed","item":{"type":"agent_message","text":"observed"}}`)
 	case "pi-stdin":
 		data, _ := io.ReadAll(os.Stdin)
 		emitLine(fmt.Sprintf("{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"got:%s\"}}", string(data)))
@@ -83,6 +90,37 @@ func helperTurnOptions(mode, agentName, prompt string) TurnOptions {
 		AgentName: agentName,
 		Prompt:    prompt,
 		Env:       env,
+	}
+}
+
+func TestCodexTurnInjectsInstructionsWithoutEditingGlobalAgentsFile(t *testing.T) {
+	codexHome := t.TempDir()
+	dumpPath := filepath.Join(t.TempDir(), "argv.json")
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("AGENTTURN_DUMP", dumpPath)
+
+	opts := helperTurnOptions("codex-argv", "codex", "本轮问题")
+	opts.BehaviorPrompt = "仅本轮使用行为规则"
+	out, err := RunAgentTurn(context.Background(), opts)
+	if err != nil || out != "observed" {
+		t.Fatalf("codex turn = %q, %v", out, err)
+	}
+	raw, err := os.ReadFile(dumpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var argv []string
+	if err := json.Unmarshal(raw, &argv); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, "\n")
+	for _, want := range []string{"【AgentsBB 输出风格】", "仅本轮使用行为规则", "本轮问题"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("codex argv missing %q: %v", want, argv)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(codexHome, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("codex turn must not write global AGENTS.md: %v", err)
 	}
 }
 

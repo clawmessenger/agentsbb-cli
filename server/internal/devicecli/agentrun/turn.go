@@ -216,9 +216,13 @@ func runHeadlessAgentTurn(ctx context.Context, opts TurnOptions) (string, error)
 		}
 	}
 
+	agentPrompt := opts.Prompt
+	if opts.AgentName == "codex" {
+		agentPrompt = codexTurnPrompt(opts.Prompt, opts.BehaviorPrompt)
+	}
 	var strategyArgs []string
 	if opts.AgentName != "" {
-		strategyArgs = BuildAgentArgs(opts.AgentName, opts.Prompt, opts.Model, opts.SessionKey, &ArgvContext{
+		strategyArgs = BuildAgentArgs(opts.AgentName, agentPrompt, opts.Model, opts.SessionKey, &ArgvContext{
 			ResumeSessionID: opts.ResumeSessionID,
 			CWD:             opts.Cwd,
 			FsRestricted:    opts.FsRestricted,
@@ -266,7 +270,7 @@ func runHeadlessAgentTurn(ctx context.Context, opts TurnOptions) (string, error)
 			_, _ = io.WriteString(stdin, dshExecuteLine(opts, time.Now()))
 			return
 		}
-		_, _ = io.WriteString(stdin, opts.Prompt)
+		_, _ = io.WriteString(stdin, agentPrompt)
 	}()
 
 	stdoutCh := make(chan commandChunk, 32)

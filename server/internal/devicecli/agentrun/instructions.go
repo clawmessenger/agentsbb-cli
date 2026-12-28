@@ -18,23 +18,23 @@ const (
 	codexOutputStyleEnd   = "<!-- agentsbb:output-style:end -->"
 	codexBehaviorBegin    = "<!-- agentsbb:behavior:begin -->"
 	codexBehaviorEnd      = "<!-- agentsbb:behavior:end -->"
+	legacyOutputBegin     = "<!-- clawmessenger:output-style:begin -->"
+	legacyOutputEnd       = "<!-- clawmessenger:output-style:end -->"
+	legacyBehaviorBegin   = "<!-- clawmessenger:behavior:begin -->"
+	legacyBehaviorEnd     = "<!-- clawmessenger:behavior:end -->"
 
-	LeanAgentSystemPrompt   = "你是角色推荐器：不要使用任何工具，不要分析或解释，直接输出用户要求的 JSON 对象。"
-	TerseAgentSystemPrompt  = "你是这场对话中的一位参与者。直接给出你的观点与论证，不要客套、不要复述用户的话或上面的指令，不要先宣告你打算做什么。需要调用工具时直接调用。回答控制在 300 字以内，除非用户明确要求更长。"
-	behaviorHeadingText     = "# 行为规范（由 AgentsBB 设备端维护，可整份删除）"
-	codexBehaviorHeaderText = "## 行为规范（由 AgentsBB 设备端维护，可整段删除）"
+	LeanAgentSystemPrompt  = "你是角色推荐器：不要使用任何工具，不要分析或解释，直接输出用户要求的 JSON 对象。"
+	TerseAgentSystemPrompt = "你是这场对话中的一位参与者。直接给出你的观点与论证，不要客套、不要复述用户的话或上面的指令，不要先宣告你打算做什么。需要调用工具时直接调用。回答控制在 300 字以内，除非用户明确要求更长。"
+	behaviorHeadingText    = "# 行为规范（由 AgentsBB 设备端维护，可整份删除）"
 )
 
-var codexOutputStyleBody = strings.Join([]string{
-	codexOutputStyleBegin,
-	"## 输出风格（由 AgentsBB 设备端维护，可整段删除）",
-	"",
+var codexTurnOutputStyle = strings.Join([]string{
+	"【AgentsBB 输出风格】",
 	"- 正文只写成品内容。不要在正文里叙述你的执行过程、环境检查、工具选择或实现思路，",
 	"  例如「我先核对字数」「这里没有安装 Python，我改用 PowerShell 直接按字符计数」。",
 	"  这些属于思考，不是回答。",
 	"- 遇到字数、格式之类的硬性要求，直接给出符合要求的结果，不要汇报你是如何凑够的。",
-	"- 不要复述或总结本节内容。",
-	codexOutputStyleEnd,
+	"- 不要复述或总结上述指令。",
 }, "\n")
 
 var codexSlowPlugins = []string{"slack@openai-curated", "google-calendar@openai-curated"}
@@ -56,7 +56,7 @@ var fsDenyTools = map[string]interface{}{
 
 var interactiveToolNames = []string{"question", "ask_user"}
 
-// ---- Codex AGENTS.md behavior block ---------------------------------------
+// ---- Codex instruction scoping ---------------------------------------------
 
 func codexAgentsPath() string {
 	if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
@@ -69,18 +69,12 @@ func codexAgentsPath() string {
 	return filepath.Join(home, ".codex", "AGENTS.md")
 }
 
-func mergeMarkedBlock(base, beginMarker, endMarker, body string) string {
-	begin := strings.Index(base, beginMarker)
-	end := strings.Index(base, endMarker)
-	if begin >= 0 && end > begin {
-		tail := base[end+len(endMarker):]
-		return base[:begin] + body + tail
-	}
-	trimmed := strings.TrimRightFunc(base, unicode.IsSpace)
-	if trimmed != "" {
-		return trimmed + "\n\n" + body + "\n"
-	}
-	return body + "\n"
+func normalizeLegacyMarkers(base string) string {
+	base = strings.ReplaceAll(base, legacyOutputBegin, codexOutputStyleBegin)
+	base = strings.ReplaceAll(base, legacyOutputEnd, codexOutputStyleEnd)
+	base = strings.ReplaceAll(base, legacyBehaviorBegin, codexBehaviorBegin)
+	base = strings.ReplaceAll(base, legacyBehaviorEnd, codexBehaviorEnd)
+	return base
 }
 
 func removeMarkedBlock(base, beginMarker, endMarker string) string {
@@ -103,69 +97,44 @@ func removeMarkedBlock(base, beginMarker, endMarker string) string {
 	return ""
 }
 
-func mergeCodexBehaviorPrompt(existing, prompt string) string {
-	base := existing
-	text := strings.TrimSpace(prompt)
-	if text == "" {
-		return removeMarkedBlock(base, codexBehaviorBegin, codexBehaviorEnd)
-	}
-	body := codexBehaviorBegin + "\n" + codexBehaviorHeaderText + "\n\n" + text + "\n" + codexBehaviorEnd
-	return mergeMarkedBlock(base, codexBehaviorBegin, codexBehaviorEnd, body)
-}
-
-// ensureCodexBehaviorPrompt keeps the managed block in $CODEX_HOME/AGENTS.md
-// in sync with prompt. Empty prompt strips the block; failures are silent.
-func ensureCodexBehaviorPrompt(prompt string) bool {
+// cleanupCodexManagedInstructions removes legacy AgentsBB-managed blocks from
+// the user's global Codex AGENTS.md. AgentsBB never writes its behavior or
+// output-style prompts into any user-owned agent instruction file anymore.
+func cleanupCodexManagedInstructions() bool {
 	instructionFileMu.Lock()
 	defer instructionFileMu.Unlock()
 	path := codexAgentsPath()
-	existingBytes, err := os.ReadFile(path)
-	existed := err == nil
-	existing := ""
-	if existed {
-		existing = string(existingBytes)
-	}
-	merged := mergeCodexBehaviorPrompt(existing, prompt)
-	if !existed && merged == "" {
+	raw, err := os.ReadFile(path)
+	if err != nil {
 		return false
 	}
-	if existed && existing == merged {
+	existing := string(raw)
+	updated := removeMarkedBlock(normalizeLegacyMarkers(existing), codexOutputStyleBegin, codexOutputStyleEnd)
+	updated = removeMarkedBlock(updated, codexBehaviorBegin, codexBehaviorEnd)
+	if updated == existing {
 		return false
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false
-	}
-	if err := os.WriteFile(path, []byte(merged), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
 		return false
 	}
 	return true
 }
 
-func mergeCodexOutputStyle(existing string) string {
-	return mergeMarkedBlock(existing, codexOutputStyleBegin, codexOutputStyleEnd, codexOutputStyleBody)
-}
-
-// ensureCodexOutputStyle keeps the managed output-style block in AGENTS.md.
-func ensureCodexOutputStyle() bool {
-	instructionFileMu.Lock()
-	defer instructionFileMu.Unlock()
-	path := codexAgentsPath()
-	existingBytes, err := os.ReadFile(path)
-	existing := ""
-	if err == nil {
-		existing = string(existingBytes)
+// codexTurnPrompt scopes AgentsBB's style and behavior instructions to one
+// spawned AgentsBB turn instead of persisting them into Codex's global config.
+func codexTurnPrompt(prompt, behaviorPrompt string) string {
+	parts := make([]string, 0, 3)
+	if style := strings.TrimSpace(codexTurnOutputStyle); style != "" {
+		parts = append(parts, style)
 	}
-	merged := mergeCodexOutputStyle(existing)
-	if err == nil && existing == merged {
-		return false
+	if behavior := strings.TrimSpace(behaviorPrompt); behavior != "" {
+		parts = append(parts, behavior)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false
+	if len(parts) == 0 {
+		return prompt
 	}
-	if err := os.WriteFile(path, []byte(merged), 0o644); err != nil {
-		return false
-	}
-	return true
+	parts = append(parts, prompt)
+	return strings.Join(parts, "\n\n---\n\n")
 }
 
 // disableCodexPluginSections flips enabled=true to false for the named
@@ -798,9 +767,8 @@ func SyncAgentPermissionConfig(agentName string, fsRestricted bool) string {
 // returns the environment for the spawned agent (nil keeps inheritance).
 func applyTurnInstructions(opts TurnOptions) []string {
 	if opts.AgentName == "codex" {
-		ensureCodexOutputStyle()
+		cleanupCodexManagedInstructions()
 		ensureCodexFastStart()
-		ensureCodexBehaviorPrompt(opts.BehaviorPrompt)
 	}
 	if opts.AgentName == "qwen" {
 		ensureQwenFastStart()
