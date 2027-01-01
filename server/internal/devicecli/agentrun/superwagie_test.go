@@ -29,7 +29,7 @@ func TestRunSuperWagieTurnCreatesSessionStreamsSSEAndTrims(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		case r.URL.Path == "/api/session" && r.Method == http.MethodPost:
 			_ = json.NewDecoder(r.Body).Decode(&createBody)
-			_, _ = w.Write([]byte(`{"id":"sess-1"}`))
+			_, _ = w.Write([]byte(`{"data":{"id":"sess-1"}}`))
 		case r.URL.Path == "/api/event" && r.Method == http.MethodGet:
 			if r.Header.Get("Accept") != "text/event-stream" {
 				http.Error(w, "bad accept", http.StatusBadRequest)
@@ -52,11 +52,11 @@ func TestRunSuperWagieTurnCreatesSessionStreamsSSEAndTrims(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				return
 			}
-			fmt.Fprint(w, "data: {\"type\":\"session.text.delta\",\"properties\":{\"sessionID\":\"other\",\"delta\":\"WRONG\"}}\n\n")
-			fmt.Fprint(w, "data: {\"type\":\"session.text.delta\",\"properties\":{\"sessionID\":\"sess-1\",\"delta\":\"你好\"}}\n\n")
+			fmt.Fprint(w, "data: {\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"other\",\"delta\":\"WRONG\"}}\n\n")
+			fmt.Fprint(w, "data: {\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"sess-1\",\"delta\":\"你好\"}}\n\n")
 			flusher.Flush()
-			fmt.Fprint(w, "data: {\"type\":\"session.text.ended\",\"properties\":{\"sessionID\":\"sess-1\",\"text\":\"你好，世界\"}}\n\n")
-			fmt.Fprint(w, "data: {\"type\":\"session.idle\",\"properties\":{\"sessionID\":\"sess-1\"}}\n\n")
+			fmt.Fprint(w, "data: {\"type\":\"session.text.ended\",\"data\":{\"sessionID\":\"sess-1\",\"text\":\"你好，世界\"}}\n\n")
+			fmt.Fprint(w, "data: {\"type\":\"session.execution.succeeded\",\"data\":{\"sessionID\":\"sess-1\"}}\n\n")
 			flusher.Flush()
 		case r.URL.Path == "/api/session/sess-1/prompt" && r.Method == http.MethodPost:
 			_ = json.NewDecoder(r.Body).Decode(&promptBody)
@@ -115,6 +115,30 @@ func TestRunSuperWagieTurnUnreachableWithoutExe(t *testing.T) {
 	_, err := RunSuperWagieTurn(context.Background(), "hi", dir, nil)
 	if err == nil || !strings.Contains(err.Error(), "superwagie server unreachable") || !strings.Contains(err.Error(), "SUPERWAGIE_EXE") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestCollectSuperWagieStreamLegacyPropertiesEvents(t *testing.T) {
+	body := strings.NewReader(strings.Join([]string{
+		`data: {"type":"session.text.delta","properties":{"sessionID":"sess-legacy","delta":"旧"}}`,
+		`data: {"type":"session.text.delta","properties":{"sessionID":"sess-legacy","delta":"协议"}}`,
+		`data: {"type":"session.text.ended","properties":{"sessionID":"sess-legacy","text":"旧协议"}}`,
+		`data: {"type":"session.idle","properties":{"sessionID":"sess-legacy"}}`,
+	}, "\n\n") + "\n\n")
+	text, err := collectSuperWagieStream(context.Background(), body, "sess-legacy", nil)
+	if err != nil {
+		t.Fatalf("collect legacy stream: %v", err)
+	}
+	if text != "旧协议" {
+		t.Fatalf("text = %q, want 旧协议", text)
+	}
+}
+
+func TestCollectSuperWagieStreamV2ExecutionFailure(t *testing.T) {
+	body := strings.NewReader(`data: {"type":"session.execution.failed","data":{"sessionID":"sess-v2","error":{"type":"provider.invalid-output","message":"bad stream"}}}` + "\n\n")
+	_, err := collectSuperWagieStream(context.Background(), body, "sess-v2", nil)
+	if err == nil || !strings.Contains(err.Error(), "provider.invalid-output: bad stream") {
+		t.Fatalf("err = %v, want v2 execution failure detail", err)
 	}
 }
 
