@@ -359,6 +359,44 @@ func main() {
 	}
 	root.AddCommand(login)
 
+	unpair := &cobra.Command{
+		Use:           "unpair",
+		Short:         "Unbind this device: stop the supervisor, unbind every agent node server-side, and clear the local credentials",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			out := cmd.OutOrStdout()
+			creds, err := loadDeviceCredentials()
+			if err != nil || creds == nil {
+				fmt.Fprintln(out, "no credentials to unpair (already clean).")
+				return nil
+			}
+			// Server side first: the device credential is the only authority the
+			// server accepts for this call, and it is voided as part of the
+			// unbind, so it must happen before the local keystore is removed.
+			if creds.CredentialID != "" && creds.DeviceSecret != "" {
+				client := deviceapi.New(normalizeServer(creds.ServerURL))
+				if err := client.UnbindDevice(cmd.Context(), creds.NodeID, creds.CredentialID, creds.DeviceSecret); err != nil {
+					return fmt.Errorf("server unbind failed (credentials kept; retry or unbind the device in the web app): %w", err)
+				}
+				fmt.Fprintln(out, "server: unbound every agent node and voided the device credential")
+			} else {
+				fmt.Fprintln(out, "server: no device credential stored; skipping the server unbind")
+			}
+			if err := daemon.Stop(daemon.DefaultPaths(), out, cmd.ErrOrStderr()); err != nil {
+				return err
+			}
+			ks := state.DefaultKeystore()
+			if err := os.Remove(ks.Path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			fmt.Fprintf(out, "local: removed %s\n", ks.Path)
+			fmt.Fprintln(out, "unpaired. Re-run 'agentsbb pair' to set this device up again.")
+			return nil
+		},
+	}
+	root.AddCommand(unpair)
+
 	listAgents := &cobra.Command{
 		Use:           "agents",
 		Short:         "List agent CLIs discoverable on this machine's PATH",
@@ -590,6 +628,43 @@ func main() {
 	}
 	statusCmd.Flags().String("output", "text", "Output format: text or json")
 	root.AddCommand(statusCmd)
+
+	doctorLocal := &cobra.Command{
+		Use:           "doctor-local",
+		Short:         "Show the local identity files that can break pairing or login after a machine change",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			out := cmd.OutOrStdout()
+			home := state.StateHome()
+			fmt.Fprintf(out, "state home: %s\n", home)
+			creds, err := loadDeviceCredentials()
+			if err != nil {
+				fmt.Fprintf(out, "credentials: unreadable (%v)\n", err)
+			} else if creds == nil {
+				fmt.Fprintln(out, "credentials: none (not paired)")
+			} else {
+				fmt.Fprintf(out, "credentials: nodeId=%s server=%s deviceCredential=%s\n",
+					creds.NodeID, creds.ServerURL, map[bool]string{true: "present", false: "missing"}[creds.CredentialID != "" && creds.DeviceSecret != ""])
+			}
+			machineID := state.MachineID("")
+			fmt.Fprintf(out, "machine_id: %s\n", machineID)
+			assertSecret := filepath.Join(home, "assert-secret")
+			if data, err := os.ReadFile(assertSecret); err == nil && len(data) > 0 {
+				fmt.Fprintln(out, "assert-secret: present (legacy login path; delete it if login keeps failing)")
+			} else {
+				fmt.Fprintln(out, "assert-secret: none")
+			}
+			superwagieCfg := filepath.Join(home, "superwagie.json")
+			if _, err := os.Stat(superwagieCfg); err == nil {
+				fmt.Fprintf(out, "superwagie.json: present (overrides the local 犇马 turn endpoint)\n")
+			} else {
+				fmt.Fprintln(out, "superwagie.json: none")
+			}
+			return nil
+		},
+	}
+	root.AddCommand(doctorLocal)
 
 	var logLines int
 	logsCmd := &cobra.Command{

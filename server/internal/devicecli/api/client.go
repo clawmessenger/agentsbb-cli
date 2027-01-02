@@ -499,6 +499,15 @@ func (c *Client) PreinstallDeviceAgents(ctx context.Context, nodeID, credentialI
 	return err
 }
 
+// UnbindDevice retires the whole machine: the server unbinds every bound agent
+// node and voids the enrolled device credential.
+func (c *Client) UnbindDevice(ctx context.Context, nodeID, credentialID, secret string) error {
+	_, err := c.do(ctx, http.MethodPost, "/api/claw/device/unbind", map[string]interface{}{
+		"nodeId": nodeID, "credentialId": credentialID, "secret": secret,
+	})
+	return err
+}
+
 func (c *Client) Heartbeat(ctx context.Context, nodeID, credentialID, secret string) error {
 	_, err := c.do(ctx, http.MethodPost, "/api/claw/device/heartbeat", map[string]interface{}{
 		"nodeId": nodeID, "credentialId": credentialID, "secret": secret,
